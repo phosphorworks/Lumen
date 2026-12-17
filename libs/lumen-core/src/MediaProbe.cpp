@@ -1,0 +1,273 @@
+// SPDX-FileCopyrightText: 2026 Phosphor Works Team
+// SPDX-License-Identifier: LGPL-2.1-or-later
+
+#include <LumenCore/MediaProbe.h>
+
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QStandardPaths>
+
+#include <algorithm>
+#include <cmath>
+
+namespace LumenCore {
+
+namespace {
+
+double parseRationalFps(const QString& text)
+{
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty()) {
+        return 0.0;
+    }
+    const qsizetype slash = trimmed.indexOf(QLatin1Char('/'));
+    if (slash < 0) {
+        bool ok = false;
+        const double v = trimmed.toDouble(&ok);
+        return (ok && std::isfinite(v) && v > 0.0) ? v : 0.0;
+    }
+    bool okNum = false;
+    bool okDen = false;
+    const double num = trimmed.left(slash).toDouble(&okNum);
+    const double den = trimmed.mid(slash + 1).toDouble(&okDen);
+    if (!okNum || !okDen || den <= 0.0) {
+        return 0.0;
+    }
+    const double fps = num / den;
+    return (std::isfinite(fps) && fps > 0.0) ? fps : 0.0;
+}
+
+QString tagCaseInsensitive(const QJsonObject& tags, QLatin1String key)
+{
+    if (tags.contains(key)) {
+        return tags.value(key).toString().trimmed();
+    }
+    for (auto it = tags.constBegin(); it != tags.constEnd(); ++it) {
+        if (it.key().compare(key, Qt::CaseInsensitive) == 0) {
+            return it.value().toString().trimmed();
+        }
+    }
+    return {};
+}
+
+} // namespace
+
+std::optional<MediaInfo> parseFfprobeJson(const QByteArray& jsonBytes, const QString& sourcePath)
+{
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        return std::nullopt;
+    }
+    const QJsonObject root = doc.object();
+    MediaInfo info;
+    info.path = sourcePath;
+
+    const QJsonObject fmt = root.value(QLatin1String("format")).toObject();
+    if (!fmt.isEmpty()) {
+        if (info.path.isEmpty()) {
+            info.path = fmt.value(QLatin1String("filename")).toString();
+        }
+        bool okDur = false;
+        const double dur = fmt.value(QLatin1String("duration")).toString().toDouble(&okDur);
+        if (okDur && std::isfinite(dur) && dur >= 0.0) {
+            info.durationSec = dur;
+        }
+        const QJsonObject tags = fmt.value(QLatin1String("tags")).toObject();
+        info.title = tagCaseInsensitive(tags, QLatin1String("title"));
+        info.artist = tagCaseInsensitive(tags, QLatin1String("artist"));
+        info.album = tagCaseInsensitive(tags, QLatin1String("album"));
+    }
+    if (info.title.isEmpty() && !info.path.isEmpty()) {
+        info.title = QFileInfo(info.path).completeBaseName();
+        if (info.title.isEmpty()) {
+            info.title = QFileInfo(info.path).fileName();
+        }
+    }
+
+    const QJsonArray streams = root.value(QLatin1String("streams")).toArray();
+    for (const QJsonValue& val : streams) {
+        if (!val.isObject()) {
+            continue;
+        }
+        const QJsonObject st = val.toObject();
+        const QString codecType = st.value(QLatin1String("codec_type")).toString();
+        const QJsonObject disp = st.value(QLatin1String("disposition")).toObject();
+        const bool attachedPic = disp.value(QLatin1String("attached_pic")).toInt(0) != 0;
+        const QJsonObject tags = st.value(QLatin1String("tags")).toObject();
+
+        MediaTrack track;
+        track.streamIndex = st.value(QLatin1String("index")).toInt(-1);
+        track.codec = st.value(QLatin1String("codec_name")).toString();
+        track.language = tagCaseInsensitive(tags, QLatin1String("language"));
+        track.title = tagCaseInsensitive(tags, QLatin1String("title"));
+        track.isDefault = disp.value(QLatin1String("default")).toInt(0) != 0;
+
+        if (codecType == QLatin1String("video")) {
+            if (attachedPic) {
+                info.hasAttachedCover = true;
+                continue;
+            }
+            track.kind = TrackKind::Video;
+            info.videoTracks.push_back(track);
+            if (!info.hasVideo) {
+                info.hasVideo = true;
+                const int w = st.value(QLatin1String("width")).toInt(0);
+                const int h = st.value(QLatin1String("height")).toInt(0);
+                if (w > 0 && h > 0) {
+                    info.widthPx = static_cast<std::uint32_t>(w);
+                    info.heightPx = static_cast<std::uint32_t>(h);
+                }
+                double fps = parseRationalFps(st.value(QLatin1String("avg_frame_rate")).toString());
+                if (fps <= 0.0) {
+                    fps = parseRationalFps(st.value(QLatin1String("r_frame_rate")).toString());
+                }
+                info.fps = std::clamp(fps, 0.0, 240.0);
+            }
+        } else if (codecType == QLatin1String("audio")) {
+            track.kind = TrackKind::Audio;
+            track.channels = st.value(QLatin1String("channels")).toInt(0);
+            track.sampleRate = st.value(QLatin1String("sample_rate")).toString().toInt();
+            info.hasAudio = true;
+            info.audioTracks.push_back(track);
+        } else if (codecType == QLatin1String("subtitle")) {
+            track.kind = TrackKind::Subtitle;
+            info.subtitleTracks.push_back(track);
+        }
+    }
+
+    const QJsonArray chapters = root.value(QLatin1String("chapters")).toArray();
+    for (const QJsonValue& val : chapters) {
+        if (!val.isObject()) {
+            continue;
+        }
+        const QJsonObject ch = val.toObject();
+        bool okStart = false;
+        bool okEnd = false;
+        const double start = ch.value(QLatin1String("start_time")).toString().toDouble(&okStart);
+        const double end = ch.value(QLatin1String("end_time")).toString().toDouble(&okEnd);
+        if (!okStart || !std::isfinite(start) || start < 0.0) {
+            continue;
+        }
+        ChapterMark mark;
+        mark.startSec = start;
+        mark.endSec = (okEnd && std::isfinite(end) && end >= start) ? end : start;
+        mark.title = tagCaseInsensitive(ch.value(QLatin1String("tags")).toObject(), QLatin1String("title"));
+        if (mark.title.isEmpty()) {
+            mark.title = QStringLiteral("Chapter %1").arg(info.chapters.size() + 1);
+        }
+        info.chapters.push_back(std::move(mark));
+    }
+    std::sort(info.chapters.begin(), info.chapters.end(), [](const ChapterMark& a, const ChapterMark& b) {
+        return a.startSec < b.startSec;
+    });
+
+    return info;
+}
+
+std::optional<MediaInfo> probeMediaFile(const QString& filePath, int timeoutMs, QString* errorOut)
+{
+    const int effectiveTimeoutMs = std::max(100, timeoutMs);
+    const QString ffprobe = QStandardPaths::findExecutable(QStringLiteral("ffprobe"));
+    if (ffprobe.isEmpty()) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("system ffprobe executable not found in PATH");
+        }
+        return std::nullopt;
+    }
+    QProcess proc;
+    proc.setProcessChannelMode(QProcess::SeparateChannels);
+    proc.setStandardErrorFile(QProcess::nullDevice());
+    const QStringList args{
+        QStringLiteral("-v"),
+        QStringLiteral("quiet"),
+        QStringLiteral("-protocol_whitelist"),
+        QStringLiteral("file"),
+        QStringLiteral("-print_format"),
+        QStringLiteral("json"),
+        QStringLiteral("-show_format"),
+        QStringLiteral("-show_streams"),
+        QStringLiteral("-show_chapters"),
+        QStringLiteral("-i"),
+        QStringLiteral("file:") + filePath,
+    };
+    proc.start(ffprobe, args);
+    if (!proc.waitForStarted(std::min(effectiveTimeoutMs, 2000))) {
+        if (proc.state() != QProcess::NotRunning) {
+            proc.kill();
+            proc.waitForFinished(500);
+        }
+        if (errorOut) {
+            *errorOut = QStringLiteral("failed to start ffprobe");
+        }
+        return std::nullopt;
+    }
+    if (!proc.waitForFinished(effectiveTimeoutMs)) {
+        proc.kill();
+        proc.waitForFinished(500);
+        if (errorOut) {
+            *errorOut = QStringLiteral("ffprobe timed out");
+        }
+        return std::nullopt;
+    }
+    if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("ffprobe failed with exit code %1").arg(proc.exitCode());
+        }
+        return std::nullopt;
+    }
+    const QByteArray stdoutBytes = proc.readAllStandardOutput();
+    auto parsed = parseFfprobeJson(stdoutBytes, filePath);
+    if (!parsed.has_value() && errorOut) {
+        *errorOut = QStringLiteral("failed to parse ffprobe JSON");
+    }
+    return parsed;
+}
+
+QByteArray extractThumbnailPng(const QString& filePath, std::uint32_t maxWidthPx, std::uint32_t maxHeightPx,
+                               double seekSec, int timeoutMs)
+{
+    const int effectiveTimeoutMs = std::max(100, timeoutMs);
+    const QString ffmpeg = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+    if (ffmpeg.isEmpty() || maxWidthPx == 0 || maxHeightPx == 0) {
+        return {};
+    }
+    const QString scaleFilter =
+        QStringLiteral("scale=%1:%2:force_original_aspect_ratio=decrease").arg(maxWidthPx).arg(maxHeightPx);
+    auto runOnce = [&](double atSec) -> QByteArray {
+        QProcess proc;
+        proc.setProcessChannelMode(QProcess::SeparateChannels);
+        proc.setStandardErrorFile(QProcess::nullDevice());
+        QStringList args{QStringLiteral("-nostdin"), QStringLiteral("-v"), QStringLiteral("error"),
+                         QStringLiteral("-protocol_whitelist"), QStringLiteral("file")};
+        if (atSec > 0.0) {
+            args << QStringLiteral("-ss") << QString::number(atSec, 'f', 2);
+        }
+        args << QStringLiteral("-i") << (QStringLiteral("file:") + filePath) << QStringLiteral("-frames:v")
+             << QStringLiteral("1") << QStringLiteral("-vf") << scaleFilter << QStringLiteral("-f")
+             << QStringLiteral("image2pipe") << QStringLiteral("-vcodec") << QStringLiteral("png")
+             << QStringLiteral("pipe:1");
+        proc.start(ffmpeg, args);
+        if (!proc.waitForStarted(std::min(effectiveTimeoutMs, 2000)) || !proc.waitForFinished(effectiveTimeoutMs)) {
+            if (proc.state() != QProcess::NotRunning) {
+                proc.kill();
+                proc.waitForFinished(500);
+            }
+            return {};
+        }
+        if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
+            return {};
+        }
+        return proc.readAllStandardOutput();
+    };
+    QByteArray png = runOnce(seekSec);
+    if (png.isEmpty() && seekSec > 0.0) {
+        png = runOnce(0.0);
+    }
+    return png;
+}
+
+} // namespace LumenCore

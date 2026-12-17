@@ -7,7 +7,11 @@ A terminal media player built on the Afterglow sideband media protocol.
 
 ## Features
 
-- The first feature of Lumen, in one sentence.
+- Connects to `afterglow.media.v1` over `OSC 24569` discovery or `AFTERGLOW_MEDIA_SOCKET`, and falls back to text mode on standard terminals.
+- Streams local RGBA8 video frames through reusable `memfd` ring pools (`SCM_RIGHTS`) and uploads queue thumbnails with v1 sideband handles.
+- Probes metadata with system `ffprobe` and decodes video and audio through system `ffmpeg` without bundled codecs.
+- Pauses video decoding when `MEDIA_CONTROL(VISIBILITY)` reports a hidden pane.
+- Renders a full-pane or split-pane terminal UI with a chapter timeline, 16-band audio spectrum, filterable queue, and protocol telemetry HUD.
 
 ## Install
 

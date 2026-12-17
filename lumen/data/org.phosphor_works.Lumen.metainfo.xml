@@ -12,7 +12,8 @@
   </developer>
   <description>
     <p>Lumen is a terminal media player built on the Afterglow sideband media protocol.</p>
-    <p>It plays video and audio through system ffmpeg without bundled codecs, uses reusable memfd ring buffers for smooth local playback, and falls back gracefully on standard terminals.</p>
+    <p>Lumen decodes media with system ffmpeg and ships no bundled codecs.</p>
+    <p>It streams video through reusable memfd ring buffers on Afterglow and falls back to text mode on standard terminals.</p>
   </description>
   <url type="homepage">https://github.com/phosphorworks/Lumen</url>
   <url type="bugtracker">https://github.com/phosphorworks/Lumen/issues</url>
