@@ -18,6 +18,9 @@ private Q_SLOTS:
         const QByteArray out = proc.readAllStandardOutput();
         QVERIFY(out.contains("Usage: lumen"));
         QVERIFY(out.contains("--no-sideband"));
+        QVERIFY(out.contains("--no-split"));
+        QVERIFY(out.contains("--no-hud"));
+        QVERIFY(out.contains("--fullpane"));
 
         proc.start(QStringLiteral(LUMEN_BIN_PATH), {QStringLiteral("--version")});
         QVERIFY(proc.waitForFinished(5000));
@@ -59,7 +62,21 @@ private Q_SLOTS:
         proc.start(QStringLiteral(LUMEN_BIN_PATH), {QStringLiteral("--"), QStringLiteral("-dash-name.mkv")});
         QVERIFY(proc.waitForFinished(5000));
         QCOMPARE(proc.exitCode(), 0);
-        QVERIFY(proc.readAllStandardOutput().contains("No sideband socket discovered"));
+        const QByteArray defaultOut = proc.readAllStandardOutput();
+        QVERIFY(defaultOut.contains("No sideband socket discovered"));
+        QVERIFY(defaultOut.contains("viewport 59x"));
+
+        // --fullpane and --no-split --no-hud expand the viewport to full terminal width (98 cols at 100x28).
+        proc.start(QStringLiteral(LUMEN_BIN_PATH), {QStringLiteral("--no-sideband"), QStringLiteral("--fullpane")});
+        QVERIFY(proc.waitForFinished(5000));
+        QCOMPARE(proc.exitCode(), 0);
+        QVERIFY(proc.readAllStandardOutput().contains("viewport 98x"));
+
+        proc.start(QStringLiteral(LUMEN_BIN_PATH),
+                   {QStringLiteral("--no-sideband"), QStringLiteral("--no-split"), QStringLiteral("--no-hud")});
+        QVERIFY(proc.waitForFinished(5000));
+        QCOMPARE(proc.exitCode(), 0);
+        QVERIFY(proc.readAllStandardOutput().contains("viewport 98x"));
     }
 };
 

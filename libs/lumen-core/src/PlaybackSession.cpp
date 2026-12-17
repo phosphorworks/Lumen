@@ -37,6 +37,7 @@ PlaybackSession::PlaybackSession(PlaybackConfig config)
     : m_config(std::move(config))
     , m_splitQueueOpen(m_config.startSplitQueue)
     , m_telemetryHudOpen(m_config.startTelemetryHud)
+    , m_fullpane(m_config.startFullpane)
 {
 }
 
@@ -99,9 +100,22 @@ void PlaybackSession::disconnectSideband()
     m_mainImageId = 0;
     m_telemetry.connected = false;
     m_telemetry.usingRingPool = false;
+    m_telemetry.poolId = 0;
+    m_telemetry.poolSlotBytes = 0;
+    m_telemetry.poolTotalBytes = 0;
     m_telemetry.widthPx = 0;
     m_telemetry.heightPx = 0;
+    m_telemetry.currentFps = 0.0;
+    m_telemetry.lastUploadUs = 0.0;
+    m_telemetry.avgUploadUs = 0.0;
+    m_telemetry.v1ThumbnailsUploaded = 0;
     m_telemetry.ringSlots.clear();
+    for (int i = 0; i < m_queue.count(); ++i) {
+        if (auto* q = m_queue.itemAt(i)) {
+            q->thumbnailImageId = 0;
+            q->thumbnailTried = false;
+        }
+    }
 }
 
 void PlaybackSession::enqueuePath(const QString& path)
@@ -114,6 +128,7 @@ void PlaybackSession::enqueuePath(const QString& path)
     }
     // Probe the first queued item immediately so playback metadata is ready; remaining items probe on open.
     if (m_queue.isEmpty()) {
+        item.metadataProbed = true;
         QString err;
         if (const auto probed = probeMediaFile(path, 3000, &err); probed.has_value()) {
             item.metadata = *probed;
@@ -149,7 +164,8 @@ bool PlaybackSession::openCurrentTrack()
     if (!item) {
         return false;
     }
-    if (item->metadata.path.isEmpty()) {
+    if (!item->metadataProbed && item->metadata.path.isEmpty()) {
+        item->metadataProbed = true;
         QString err;
         if (const auto probed = probeMediaFile(item->path, 3000, &err); probed.has_value()) {
             item->metadata = *probed;
@@ -163,9 +179,23 @@ bool PlaybackSession::openCurrentTrack()
     m_durationSec = item->durationSec;
     m_activeAudioTrack = item->metadata.audioTracks.isEmpty() ? -1 : 0;
     m_activeSubtitleTrack = -1;
+    m_audioSinkName.clear();
     m_spectrum.reset();
+    m_telemetry.poolId = 0;
+    m_telemetry.poolSlotBytes = 0;
+    m_telemetry.poolTotalBytes = 0;
     m_telemetry.widthPx = 0;
     m_telemetry.heightPx = 0;
+    m_telemetry.currentFps = 0.0;
+    m_telemetry.lastUploadUs = 0.0;
+    m_telemetry.avgUploadUs = 0.0;
+    m_uploadUsSum = 0.0;
+    m_telemetry.framesSent = 0;
+    m_telemetry.sourceWidthPx = item->metadata.widthPx;
+    m_telemetry.sourceHeightPx = item->metadata.heightPx;
+    m_telemetry.sourceFps = item->metadata.fps;
+    m_telemetry.videoCodec = item->metadata.videoCodec.toStdString();
+    m_telemetry.bitDepth = item->metadata.bitDepth;
     m_telemetry.ringSlots.clear();
 
     if (m_client.isOpen()) {
@@ -189,6 +219,9 @@ bool PlaybackSession::openCurrentTrack()
             if (m_ringPool.create(newPoolId, w, h, slotCount, err)) {
                 if (m_client.createPool(newPoolId, m_ringPool.fd(), m_ringPool.totalBytes(), err)) {
                     if (m_client.openVideoStream(w, h, m_streamId, m_mainImageId, err)) {
+                        m_telemetry.poolId = newPoolId;
+                        m_telemetry.poolSlotBytes = m_ringPool.frameBytes();
+                        m_telemetry.poolTotalBytes = m_ringPool.totalBytes();
                         m_telemetry.widthPx = w;
                         m_telemetry.heightPx = h;
                         m_telemetry.ringSlots = m_ringPool.slotStates();
@@ -215,6 +248,12 @@ bool PlaybackSession::openCurrentTrack()
                                          static_cast<std::size_t>(coverPng.size()), imgId, err)) {
                     m_mainImageId = imgId;
                     ++m_telemetry.v1ThumbnailsUploaded;
+                } else if (!m_client.isOpen()) {
+                    terminateProcess(m_videoProc);
+                    m_videoAccum.clear();
+                    disconnectSideband();
+                    m_statusMessage = QStringLiteral("Sideband disconnected during cover upload: %1")
+                                          .arg(QString::fromStdString(err));
                 }
             }
         }
@@ -334,40 +373,67 @@ bool PlaybackSession::startAudioDecoder(double startSec)
 
     const QString pwCat = QStandardPaths::findExecutable(QStringLiteral("pw-cat"));
     const QString aplay = QStandardPaths::findExecutable(QStringLiteral("aplay"));
-    if (!tryStartSink(pwCat,
-                      {QStringLiteral("--playback"), QStringLiteral("--rate=48000"), QStringLiteral("--channels=2"),
-                       QStringLiteral("--format=s16"), QStringLiteral("-")})) {
-        tryStartSink(aplay,
-                     {QStringLiteral("-q"), QStringLiteral("-f"), QStringLiteral("S16_LE"), QStringLiteral("-c"),
-                      QStringLiteral("2"), QStringLiteral("-r"), QStringLiteral("48000"), QStringLiteral("-")});
+    m_audioSinkName.clear();
+    if (tryStartSink(pwCat,
+                     {QStringLiteral("--playback"), QStringLiteral("--rate=48000"), QStringLiteral("--channels=2"),
+                      QStringLiteral("--format=s16"), QStringLiteral("-")})) {
+        m_audioSinkName = "PipeWire";
+    } else if (tryStartSink(aplay,
+                            {QStringLiteral("-q"), QStringLiteral("-f"), QStringLiteral("S16_LE"), QStringLiteral("-c"),
+                             QStringLiteral("2"), QStringLiteral("-r"), QStringLiteral("48000"),
+                             QStringLiteral("-")})) {
+        m_audioSinkName = "ALSA";
     }
     return true;
 }
 
 void PlaybackSession::uploadNextQueueThumbnail()
 {
-    if (!m_client.isOpen() || !m_splitQueueOpen) {
+    if (!m_splitQueueOpen || m_fullpane) {
         return;
     }
     const int limit = std::min(m_queue.count(), 6);
     for (int i = 0; i < limit; ++i) {
         auto* item = m_queue.itemAt(i);
-        if (!item || item->thumbnailTried) {
+        if (!item) {
             continue;
         }
-        item->thumbnailTried = true;
-        const QByteArray png = extractThumbnailPng(item->path, 160, 90, 2.0, 1500);
-        if (!png.isEmpty()) {
-            std::uint32_t imgId = 0;
-            std::string err;
-            if (m_client.uploadImage(Protocol::Codec::Png, 160, 90,
-                                     reinterpret_cast<const std::uint8_t*>(png.constData()),
-                                     static_cast<std::size_t>(png.size()), imgId, err)) {
-                m_queue.setThumbnailImageId(i, imgId);
-                ++m_telemetry.v1ThumbnailsUploaded;
+        const bool needProbe = !item->metadataProbed && item->metadata.path.isEmpty();
+        const bool needThumb = m_client.isOpen() && !item->thumbnailTried;
+        if (!needProbe && !needThumb) {
+            continue;
+        }
+        if (needProbe) {
+            item->metadataProbed = true;
+            QString err;
+            if (const auto probed = probeMediaFile(item->path, 1500, &err); probed.has_value()) {
+                item->metadata = *probed;
+                item->title = probed->title;
+                item->durationSec = probed->durationSec;
+                item->hasVideo = probed->hasVideo;
             }
         }
-        // Upload at most one thumbnail per tick to keep TUI interaction responsive.
+        if (needThumb) {
+            item->thumbnailTried = true;
+            const QByteArray png = extractThumbnailPng(item->path, 160, 90, 2.0, 1500);
+            if (!png.isEmpty()) {
+                std::uint32_t imgId = 0;
+                std::string err;
+                if (m_client.uploadImage(Protocol::Codec::Png, 160, 90,
+                                         reinterpret_cast<const std::uint8_t*>(png.constData()),
+                                         static_cast<std::size_t>(png.size()), imgId, err)) {
+                    m_queue.setThumbnailImageId(i, imgId);
+                    ++m_telemetry.v1ThumbnailsUploaded;
+                } else if (!m_client.isOpen()) {
+                    terminateProcess(m_videoProc);
+                    m_videoAccum.clear();
+                    disconnectSideband();
+                    m_statusMessage = QStringLiteral("Sideband disconnected during thumbnail upload: %1")
+                                          .arg(QString::fromStdString(err));
+                }
+            }
+        }
+        // Probe and upload at most one queue card per tick to keep TUI interaction responsive.
         break;
     }
 }
@@ -448,14 +514,35 @@ void PlaybackSession::pumpVideoDecoder()
     if (!m_videoProc || !m_ringPool.isValid() || m_streamId == 0 || !m_playing || !m_paneVisible) {
         return;
     }
-    m_videoProc->waitForReadyRead(1);
-    const QByteArray chunk = m_videoProc->readAllStandardOutput();
-    if (!chunk.isEmpty()) {
+    const std::size_t frameBytes = m_ringPool.frameBytes();
+    if (frameBytes == 0) {
+        return;
+    }
+    // Drain multiple 64 KiB pipe buffers within a short time budget.
+    // Full RGBA8 frames, such as 3.6 MiB at 720p, then assemble at 30 to 60 fps.
+    const auto drainDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(6);
+    const std::size_t maxAccum = frameBytes * 2u;
+    while (m_videoAccum.size() < maxAccum) {
+        QByteArray chunk = m_videoProc->readAllStandardOutput();
+        if (chunk.isEmpty()) {
+            if (std::chrono::steady_clock::now() >= drainDeadline) {
+                break;
+            }
+            if (!m_videoProc->waitForReadyRead(1)) {
+                break;
+            }
+            chunk = m_videoProc->readAllStandardOutput();
+            if (chunk.isEmpty()) {
+                break;
+            }
+        }
         const auto* ptr = reinterpret_cast<const std::uint8_t*>(chunk.constData());
         m_videoAccum.insert(m_videoAccum.end(), ptr, ptr + chunk.size());
+        if (m_videoAccum.size() >= frameBytes) {
+            break;
+        }
     }
-    const std::size_t frameBytes = m_ringPool.frameBytes();
-    while (frameBytes > 0 && m_videoAccum.size() >= frameBytes) {
+    while (m_videoAccum.size() >= frameBytes) {
         const int slot = m_ringPool.acquireWriteSlot();
         if (slot < 0) {
             m_videoAccum.erase(m_videoAccum.begin(), m_videoAccum.begin() + static_cast<std::ptrdiff_t>(frameBytes));
@@ -571,11 +658,15 @@ void PlaybackSession::tick()
     pumpVideoDecoder();
     pumpAudioDecoder();
 
-    const double fpsSpan = std::chrono::duration<double>(now - m_fpsWindowStart).count();
+    const auto fpsNow = std::chrono::steady_clock::now();
+    const double fpsSpan = std::chrono::duration<double>(fpsNow - m_fpsWindowStart).count();
     if (fpsSpan >= 0.5) {
-        m_telemetry.currentFps = static_cast<double>(m_fpsWindowFrames) / fpsSpan;
-        m_fpsWindowFrames = 0;
-        m_fpsWindowStart = now;
+        const double measured = static_cast<double>(m_fpsWindowFrames) / fpsSpan;
+        if (m_fpsWindowFrames > 0 || fpsSpan >= 1.5) {
+            m_telemetry.currentFps = measured;
+            m_fpsWindowFrames = 0;
+            m_fpsWindowStart = fpsNow;
+        }
     }
 }
 
@@ -696,6 +787,11 @@ void PlaybackSession::toggleTelemetryHud()
     m_telemetryHudOpen = !m_telemetryHudOpen;
 }
 
+void PlaybackSession::toggleFullpane()
+{
+    m_fullpane = !m_fullpane;
+}
+
 void PlaybackSession::nextTrack()
 {
     if (m_queue.selectNext(m_config.loop)) {
@@ -746,6 +842,7 @@ TuiState PlaybackSession::snapshotState() const
     TuiState st;
     if (const auto* item = m_queue.currentItem()) {
         st.title = item->title;
+        st.filename = QFileInfo(item->path).fileName();
         st.subtitle = item->metadata.artist.isEmpty() ? item->path : item->metadata.artist;
         st.audioTracks = item->metadata.audioTracks;
         st.subtitleTracks = item->metadata.subtitleTracks;
@@ -759,6 +856,7 @@ TuiState PlaybackSession::snapshotState() const
     st.durationSec = m_durationSec;
     st.activeAudioTrack = m_activeAudioTrack;
     st.activeSubtitleTrack = m_activeSubtitleTrack;
+    st.fullpane = m_fullpane;
     st.splitQueueOpen = m_splitQueueOpen;
     st.telemetryHudOpen = m_telemetryHudOpen;
     st.filterEditing = m_filterEditing;
@@ -773,6 +871,7 @@ TuiState PlaybackSession::snapshotState() const
     }
     st.mainImageId = m_mainImageId;
     st.telemetry = m_telemetry;
+    st.telemetry.audioSinkName = m_audioSinkName;
     st.spectrumBands = m_spectrum.bands();
     st.statusMessage = m_statusMessage;
     return st;

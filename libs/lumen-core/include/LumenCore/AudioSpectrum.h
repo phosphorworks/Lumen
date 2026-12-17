@@ -11,11 +11,11 @@
 
 namespace LumenCore {
 
-/// Real-time 16-band logarithmic Goertzel audio spectrum analyzer for s16le stereo PCM.
+/// Real-time 48-band logarithmic Goertzel audio spectrum analyzer for s16le stereo PCM.
 class LUMENCORE_EXPORT AudioSpectrumAnalyzer
 {
 public:
-    static constexpr std::size_t kBandCount = 16;
+    static constexpr std::size_t kBandCount = 48;
 
     explicit AudioSpectrumAnalyzer(int sampleRateHz = 48000);
 

@@ -21,6 +21,7 @@ struct QueueItem
     double durationSec = 0.0;
     bool hasVideo = false;
     std::uint32_t thumbnailImageId = 0;
+    bool metadataProbed = false;
     bool thumbnailTried = false;
     MediaInfo metadata;
 };

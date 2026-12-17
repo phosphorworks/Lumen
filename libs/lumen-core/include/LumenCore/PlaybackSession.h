@@ -25,9 +25,10 @@ struct PlaybackConfig
     std::string socketPath;
     std::string tokenHex;
     bool disableSideband = false;
-    std::uint32_t ringSlots = 3;
-    bool startSplitQueue = false;
-    bool startTelemetryHud = false;
+    std::uint32_t ringSlots = 4;
+    bool startSplitQueue = true;
+    bool startTelemetryHud = true;
+    bool startFullpane = false;
     bool loop = false;
 };
 
@@ -64,6 +65,7 @@ public:
     void toggleMute();
     void toggleSplitQueue();
     void toggleTelemetryHud();
+    void toggleFullpane();
     void nextTrack();
     void previousTrack();
     void setFilter(const QString& text);
@@ -121,10 +123,12 @@ private:
     double m_durationSec = 0.0;
     int m_activeAudioTrack = 0;
     int m_activeSubtitleTrack = -1;
-    bool m_splitQueueOpen = false;
-    bool m_telemetryHudOpen = false;
+    bool m_splitQueueOpen = true;
+    bool m_telemetryHudOpen = true;
+    bool m_fullpane = false;
     bool m_filterEditing = false;
     int m_selectedQueueRow = 0;
+    std::string m_audioSinkName;
     QString m_statusMessage;
 
     TelemetrySnapshot m_telemetry;

@@ -39,11 +39,14 @@ struct PlacementOutput
 struct TuiState
 {
     QString title;
+    QString filename;
     QString subtitle;
+    QString activeSubtitleText;
     bool playing = false;
     bool pausedByVisibility = false;
     bool muted = false;
     int volumePercent = 100;
+    double playbackSpeed = 1.0;
     double positionSec = 0.0;
     double durationSec = 0.0;
     int activeAudioTrack = 0;
@@ -52,8 +55,9 @@ struct TuiState
     QVector<MediaTrack> subtitleTracks;
     QVector<ChapterMark> chapters;
 
-    bool splitQueueOpen = false;
-    bool telemetryHudOpen = false;
+    bool fullpane = false;
+    bool splitQueueOpen = true;
+    bool telemetryHudOpen = true;
     bool filterEditing = false;
     QString filterText;
     int selectedQueueRow = 0;
@@ -92,13 +96,18 @@ public:
     /// Formats seconds as MM:SS or H:MM:SS.
     [[nodiscard]] static std::string formatTimestamp(double seconds);
 
-    /// Renders a chapter-marked progress bar of @p width columns.
+    /// Renders a segmented chapter-marked progress bar of @p width columns.
     [[nodiscard]] static std::string renderTimelineBar(double positionSec, double durationSec,
                                                        const QVector<ChapterMark>& chapters, int width);
 
-    /// Renders a single-row 16-band audio spectrum bar using Unicode block characters.
+    /// Renders a single-row audio spectrum bar using Unicode block characters.
     [[nodiscard]] static std::string
     renderSpectrumBar(const std::array<float, AudioSpectrumAnalyzer::kBandCount>& bands);
+
+    /// Renders a multi-row Braille dot-matrix audio spectrum across @p widthCols x @p heightRows cells.
+    [[nodiscard]] static std::vector<std::string>
+    renderSpectrumRows(const std::array<float, AudioSpectrumAnalyzer::kBandCount>& bands, int widthCols,
+                       int heightRows);
 };
 
 } // namespace LumenCore

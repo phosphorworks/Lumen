@@ -51,6 +51,9 @@ struct MediaInfo
     std::uint32_t widthPx = 0;
     std::uint32_t heightPx = 0;
     double fps = 0.0;
+    QString videoCodec;
+    QString pixelFormat;
+    int bitDepth = 8;
     bool hasVideo = false;
     bool hasAudio = false;
     bool hasAttachedCover = false;

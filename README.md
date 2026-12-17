@@ -11,7 +11,7 @@ A terminal media player built on the Afterglow sideband media protocol.
 - Streams local RGBA8 video frames through reusable `memfd` ring pools (`SCM_RIGHTS`) and uploads queue thumbnails with v1 sideband handles.
 - Probes metadata with system `ffprobe` and decodes video and audio through system `ffmpeg` without bundled codecs.
 - Pauses video decoding when `MEDIA_CONTROL(VISIBILITY)` reports a hidden pane.
-- Renders a full-pane or split-pane terminal UI with a chapter timeline, 16-band audio spectrum, filterable queue, and protocol telemetry HUD.
+- Renders bordered viewport and transport cards, a multi-row 48-band Braille spectrum, filterable queue cards with v1 thumbnails, and a docked protocol telemetry panel.
 
 ## Install
 
