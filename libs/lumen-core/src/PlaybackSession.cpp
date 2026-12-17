@@ -482,21 +482,30 @@ bool PlaybackSession::startAudioDecoder(double startSec)
             terminateProcess(sink);
             return false;
         }
+        // Reject sinks that exit right after startup, such as when the audio daemon is unreachable.
+        if (sink->waitForFinished(30)) {
+            return false;
+        }
         m_audioSinkProc = std::move(sink);
         return true;
     };
 
     const QString pwCat = QStandardPaths::findExecutable(QStringLiteral("pw-cat"));
+    const QString paplay = QStandardPaths::findExecutable(QStringLiteral("paplay"));
     const QString aplay = QStandardPaths::findExecutable(QStringLiteral("aplay"));
     m_audioSinkName.clear();
     if (tryStartSink(pwCat,
-                     {QStringLiteral("--playback"), QStringLiteral("--rate=48000"), QStringLiteral("--channels=2"),
-                      QStringLiteral("--format=s16"), QStringLiteral("-")})) {
+                     {QStringLiteral("--playback"), QStringLiteral("--raw"), QStringLiteral("--rate=48000"),
+                      QStringLiteral("--channels=2"), QStringLiteral("--format=s16"), QStringLiteral("-")})) {
         m_audioSinkName = "PipeWire";
+    } else if (tryStartSink(paplay,
+                            {QStringLiteral("--raw"), QStringLiteral("--rate=48000"), QStringLiteral("--channels=2"),
+                             QStringLiteral("--format=s16le")})) {
+        m_audioSinkName = "PulseAudio";
     } else if (tryStartSink(aplay,
-                            {QStringLiteral("-q"), QStringLiteral("-f"), QStringLiteral("S16_LE"), QStringLiteral("-c"),
-                             QStringLiteral("2"), QStringLiteral("-r"), QStringLiteral("48000"),
-                             QStringLiteral("-")})) {
+                            {QStringLiteral("-q"), QStringLiteral("-t"), QStringLiteral("raw"), QStringLiteral("-f"),
+                             QStringLiteral("S16_LE"), QStringLiteral("-c"), QStringLiteral("2"), QStringLiteral("-r"),
+                             QStringLiteral("48000"), QStringLiteral("-")})) {
         m_audioSinkName = "ALSA";
     }
     return true;
@@ -743,8 +752,23 @@ void PlaybackSession::pumpAudioDecoder()
         m_spectrum.decayStep();
         return;
     }
-    m_audioProc->waitForReadyRead(1);
-    const QByteArray incoming = m_audioProc->readAllStandardOutput();
+    auto flushSink = [&]() {
+        if (!m_audioSinkProc || m_audioSinkProc->state() != QProcess::Running) {
+            return;
+        }
+        const auto flushDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(4);
+        while (m_audioSinkProc->bytesToWrite() > 0 && std::chrono::steady_clock::now() < flushDeadline) {
+            if (!m_audioSinkProc->waitForBytesWritten(1)) {
+                break;
+            }
+        }
+    };
+    flushSink();
+
+    QByteArray incoming = m_audioProc->readAllStandardOutput();
+    if (incoming.isEmpty() && m_audioProc->waitForReadyRead(1)) {
+        incoming = m_audioProc->readAllStandardOutput();
+    }
     if (incoming.isEmpty()) {
         m_spectrum.decayStep(0.92f);
         return;
@@ -778,6 +802,7 @@ void PlaybackSession::pumpAudioDecoder()
     if (m_audioSinkProc && m_audioSinkProc->state() == QProcess::Running
         && m_audioSinkProc->bytesToWrite() <= kMaxAudioSinkQueueBytes) {
         m_audioSinkProc->write(pcm.constData(), static_cast<qint64>(alignedBytes));
+        flushSink();
     }
 }
 

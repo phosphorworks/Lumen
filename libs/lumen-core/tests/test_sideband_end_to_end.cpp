@@ -5,12 +5,16 @@
 #include <LumenCore/SidebandClient.h>
 #include <LumenCore/SidebandProtocol.h>
 
+#include <QFile>
+#include <QFileInfo>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtTest>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <deque>
@@ -539,6 +543,107 @@ private Q_SLOTS:
         session.stopDecoders();
         session.disconnectSideband();
         server.stop();
+    }
+
+    void audioSinkReceivesRawFlagAndFlushedPcmBytes()
+    {
+        const QString ffmpegBin = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+        const QString ffprobeBin = QStandardPaths::findExecutable(QStringLiteral("ffprobe"));
+        if (ffmpegBin.isEmpty() || ffprobeBin.isEmpty()) {
+            QSKIP("Audio sink test requires system ffmpeg and ffprobe.");
+        }
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const QString wavPath = dir.filePath(QStringLiteral("tone.wav"));
+        {
+            QProcess gen;
+            gen.start(ffmpegBin,
+                      {QStringLiteral("-nostdin"), QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("error"),
+                       QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-t"), QStringLiteral("1"),
+                       QStringLiteral("-i"), QStringLiteral("sine=f=440:r=48000:d=1"), QStringLiteral("-ac"),
+                       QStringLiteral("2"), wavPath});
+            QVERIFY(gen.waitForFinished(5000));
+            QCOMPARE(gen.exitStatus(), QProcess::NormalExit);
+            QCOMPARE(gen.exitCode(), 0);
+        }
+
+        auto writeStub = [&](const QString& name, const QByteArray& body) -> bool {
+            const QString path = dir.filePath(name);
+            QFile f(path);
+            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                return false;
+            }
+            if (f.write(body) != body.size()) {
+                return false;
+            }
+            f.close();
+            return f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        };
+        const QByteArray failStub = QByteArrayLiteral("#!/bin/sh\nexit 1\n");
+        auto makeCaptureStub = [](const QString& argsLog, const QString& pcmDump) -> QByteArray {
+            return QByteArrayLiteral("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"") + argsLog.toUtf8()
+                + QByteArrayLiteral("\"\nexec cat > \"") + pcmDump.toUtf8() + QByteArrayLiteral("\"\n");
+        };
+
+        const QByteArray origPath = qgetenv("PATH");
+        auto restorePath = qScopeGuard([origPath]() {
+            qputenv("PATH", origPath);
+        });
+        const QByteArray newPath = dir.path().toUtf8() + ':' + origPath;
+        qputenv("PATH", newPath);
+
+        auto verifySinkCase = [&](const QString& activeName, const std::string& expectedSinkName,
+                                  const QByteArray& expectedArgs) {
+            const QString argsLog = dir.filePath(activeName + QStringLiteral("_args.txt"));
+            const QString pcmDump = dir.filePath(activeName + QStringLiteral("_pcm.raw"));
+            QFile::remove(argsLog);
+            QFile::remove(pcmDump);
+            // Shadow all three sink binaries in dir so host audio sinks can never run.
+            for (const QString& name : {QStringLiteral("pw-cat"), QStringLiteral("paplay"), QStringLiteral("aplay")}) {
+                QVERIFY(writeStub(name, (name == activeName) ? makeCaptureStub(argsLog, pcmDump) : failStub));
+            }
+
+            PlaybackConfig cfg;
+            cfg.disableSideband = true;
+            PlaybackSession session(cfg);
+            session.enqueuePath(wavPath);
+            QVERIFY(session.openCurrentTrack());
+            QCOMPARE(session.snapshotState().telemetry.audioSinkName, expectedSinkName);
+
+            for (int i = 0; i < 40; ++i) {
+                session.tick();
+                if (QFileInfo(pcmDump).size() >= 4096) {
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            }
+            session.stopDecoders();
+
+            QFile af(argsLog);
+            QVERIFY(af.open(QIODevice::ReadOnly));
+            QCOMPARE(af.readAll(), expectedArgs);
+            QVERIFY2(QFileInfo(pcmDump).size() >= 4096, "audio sink did not receive flushed PCM bytes");
+        };
+
+        // 1. PipeWire (pw-cat --raw)
+        verifySinkCase(QStringLiteral("pw-cat"), "PipeWire",
+                       QByteArrayLiteral("--playback\n--raw\n--rate=48000\n--channels=2\n--format=s16\n-\n"));
+        if (QTest::currentTestFailed()) {
+            return;
+        }
+
+        // 2. PulseAudio fallback (paplay --raw) when pw-cat exits immediately at startup
+        verifySinkCase(QStringLiteral("paplay"), "PulseAudio",
+                       QByteArrayLiteral("--raw\n--rate=48000\n--channels=2\n--format=s16le\n"));
+        if (QTest::currentTestFailed()) {
+            return;
+        }
+
+        // 3. ALSA fallback (aplay -t raw) when pw-cat and paplay both exit at startup
+        verifySinkCase(QStringLiteral("aplay"), "ALSA",
+                       QByteArrayLiteral("-q\n-t\nraw\n-f\nS16_LE\n-c\n2\n-r\n48000\n-\n"));
     }
 };
 

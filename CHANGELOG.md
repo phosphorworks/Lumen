@@ -10,3 +10,5 @@
 - Add the `lumen` terminal media player with bordered viewport and transport cards, a multi-row Braille spectrum, and full-pane mode.
 - Add filterable queue cards with v1 thumbnails, a docked protocol telemetry panel with ring slot cards, visibility pause, and fallback mode.
 - Add live WebVTT subtitle decoding and overlays, playback speed control, live v1 and v2 transport switching, and SGR mouse input.
+- Fix raw PCM audio output by passing `--raw` to `pw-cat` and `-t raw` to `aplay`, and by flushing audio sink writes on every tick.
+- Add a `paplay` (PulseAudio) fallback sink when `pw-cat` is unavailable or exits at startup.

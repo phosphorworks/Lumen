@@ -659,6 +659,7 @@ int main(int argc, char* argv[])
                 handleKeyBytes(session, pendingInput, lastHitLayout, true);
             }
         }
+        QCoreApplication::processEvents();
         session.tick();
         const auto frame = LumenCore::TuiRenderer::renderFrame(session.snapshotState(), cols, rows);
         const std::string removals = LumenCore::TuiRenderer::formatStaleRemovals(previousPlacements, frame.placements);
