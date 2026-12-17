@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 Phosphor Works Team
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Pull request and main CI. The jobs (Arch, Lint, Nix) are the shared C++ CI
+# of the workspace repository (.github/workflows/cpp-ci.yml), which says what
+# each one does. This file passes only what differs here.
+#
+# phosphor-libs comes from the commit cmake/LumenDependencies.cmake pins,
+# so its tests run here too. There is no flake yet, so the Nix jobs are off.
+
+name: CI
+
+on:
+  push:
+    branches: [main, 'v[0-9]+.[0-9]+']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    name: CI
+    # The build jobs delete the older caches of main.
+    permissions:
+      actions: write
+      contents: read
+    uses: phosphorworks/workspace/.github/workflows/cpp-ci.yml@v11
+    with:
+      pin-file: cmake/LumenDependencies.cmake
+      nix: false

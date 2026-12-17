@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 Phosphor Works Team
+# SPDX-License-Identifier: CC0-1.0
+[Desktop Entry]
+Type=Application
+Name=Lumen
+Comment=A terminal media player built on the Afterglow sideband media protocol
+Exec=lumen
+Icon=org.phosphor_works.Lumen
+Terminal=true
+Categories=AudioVideo;Player;ConsoleOnly;
+StartupNotify=false
