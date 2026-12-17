@@ -27,6 +27,13 @@ include(GenerateExportHeader)
 find_package(Qt6 ${LUMENCORE_QT_MIN} REQUIRED COMPONENTS Core)
 
 add_library(LumenCore SHARED
+    src/AudioSpectrum.cpp
+    src/MediaProbe.cpp
+    src/PlaybackSession.cpp
+    src/PlaylistQueue.cpp
+    src/SidebandClient.cpp
+    src/SidebandProtocol.cpp
+    src/TuiRenderer.cpp
     src/Version.cpp
 )
 add_library(LumenCore::LumenCore ALIAS LumenCore)
@@ -49,7 +56,11 @@ target_include_directories(LumenCore
 )
 
 target_compile_features(LumenCore PUBLIC cxx_std_20)
-target_compile_definitions(LumenCore PRIVATE LUMENCORE_VERSION_STRING="${LUMENCORE_VERSION}")
+target_compile_definitions(LumenCore PRIVATE
+    LUMENCORE_VERSION_STRING="${LUMENCORE_VERSION}"
+    QT_NO_KEYWORDS
+    QT_NO_CAST_FROM_ASCII
+)
 
 target_link_libraries(LumenCore
     PUBLIC
@@ -111,7 +122,11 @@ install(FILES
 
 # Tests
 
-if(CMAKE_PROJECT_NAME STREQUAL "LumenCore" OR BUILD_TESTING)
+if(CMAKE_PROJECT_NAME STREQUAL "LumenCore")
+    option(BUILD_TESTING "Build the LumenCore test suite" ON)
+endif()
+
+if((CMAKE_PROJECT_NAME STREQUAL "LumenCore" OR LUMEN_TOP_LEVEL) AND BUILD_TESTING)
     enable_testing()
     add_subdirectory(tests)
 endif()

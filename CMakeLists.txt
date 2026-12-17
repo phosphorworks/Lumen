@@ -20,38 +20,44 @@ else()
     set(LUMEN_TOP_LEVEL OFF)
 endif()
 
-# Top-level setup. Skipped as a subproject, where the app has done it.
-if(LUMEN_TOP_LEVEL)
-    set(CMAKE_CXX_STANDARD 20)
-    set(CMAKE_CXX_STANDARD_REQUIRED ON)
-    set(CMAKE_AUTOMOC ON)
-    set(CMAKE_AUTORCC ON)
-    set(CMAKE_AUTOMOC_PARALLEL_ENABLED ON)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+set(CMAKE_AUTOMOC_PARALLEL_ENABLED ON)
 
+if(LUMEN_TOP_LEVEL)
     find_program(CCACHE_PROGRAM ccache)
     if(CCACHE_PROGRAM)
         set(CMAKE_CXX_COMPILER_LAUNCHER "${CCACHE_PROGRAM}")
         set(CMAKE_C_COMPILER_LAUNCHER "${CCACHE_PROGRAM}")
     endif()
+endif()
 
+if(NOT DEFINED QT_MIN_VERSION)
     set(QT_MIN_VERSION "6.10.0")
+endif()
+if(NOT DEFINED KF_MIN_VERSION)
     set(KF_MIN_VERSION "6.26.0")
-    find_package(ECM ${KF_MIN_VERSION} REQUIRED NO_MODULE)
-    set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
+endif()
 
-    # Before KDECMakeSettings, which includes CTest and locks BUILD_TESTING
-    # into the cache as ON.
-    option(BUILD_TESTING "Build the test suite" OFF)
+find_package(ECM ${KF_MIN_VERSION} REQUIRED NO_MODULE)
+list(APPEND CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
 
-    include(KDEInstallDirs)
-    include(KDECMakeSettings)
-    include(KDECompilerSettings NO_POLICY_SCOPE)
-    include(FeatureSummary)
+# Before KDECMakeSettings, which includes CTest and locks BUILD_TESTING
+# into the cache as ON.
+option(BUILD_TESTING "Build the test suite" OFF)
 
-    # The Qt6 string-literal rule as a compile error: no implicit const char*
-    # to QString.
-    add_compile_definitions(QT_NO_CAST_FROM_ASCII)
+include(KDEInstallDirs)
+include(KDECMakeSettings)
+include(KDECompilerSettings NO_POLICY_SCOPE)
+include(FeatureSummary)
 
+# The Qt6 string-literal rule as a compile error: no implicit const char*
+# to QString.
+add_compile_definitions(QT_NO_CAST_FROM_ASCII)
+
+if(LUMEN_TOP_LEVEL)
     include(KDEClangFormat)
     file(GLOB_RECURSE LUMEN_CLANG_FORMAT_FILES
         ${CMAKE_CURRENT_SOURCE_DIR}/libs/*.cpp
@@ -62,18 +68,7 @@ if(LUMEN_TOP_LEVEL)
     kde_clang_format(${LUMEN_CLANG_FORMAT_FILES})
 endif()
 
-if(NOT DEFINED QT_MIN_VERSION)
-    set(QT_MIN_VERSION "6.10.0")
-endif()
-
-find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2)
-
-if(QT_KNOWN_POLICY_QTP0001)
-    qt_policy(SET QTP0001 NEW)
-endif()
-if(QT_KNOWN_POLICY_QTP0004)
-    qt_policy(SET QTP0004 NEW)
-endif()
+find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS Core)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/LumenDependencies.cmake")
 lumen_add_phosphor_libs()
@@ -87,6 +82,11 @@ add_subdirectory(libs/lumen-core)
 add_subdirectory(lumen)
 
 if(LUMEN_TOP_LEVEL)
+    if(BUILD_TESTING)
+        include(PhosphorTestIsolation)
+        phosphor_check_test_isolation()
+    endif()
+
     feature_summary(WHAT REQUIRED_PACKAGES_FOUND REQUIRED_PACKAGES_NOT_FOUND
                          OPTIONAL_PACKAGES_FOUND OPTIONAL_PACKAGES_NOT_FOUND
                     FATAL_ON_MISSING_REQUIRED_PACKAGES)

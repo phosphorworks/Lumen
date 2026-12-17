@@ -3,17 +3,28 @@
 
 # lumen-core
 
-What lumen-core is for, in one paragraph.
+`LumenCore` implements the core media playback, probing, spectrum analysis, TUI rendering and Afterglow sideband media
+protocol client used by `lumen`.
 
 ## Responsibility
 
-What lumen-core owns, and what it leaves to the app or to other libraries.
+`LumenCore` owns the `afterglow.media.v1` wire framing, `OSC 24569` discovery and placement formatting, `memfd` ring
+buffers, system `ffprobe` and `ffmpeg` orchestration, playlist state and terminal frame composition. The `lumen`
+executable owns CLI parsing, raw TTY setup, signal handling and the top-level event loop.
 
 ## Key types
 
 | Type | What it does |
 | --- | --- |
-| `LumenCore::version()` | Gives the version of the library. |
+| `LumenCore::Protocol` | Encodes and decodes `afterglow.media.v1` frames, `OSC 24569` commands and sealed `memfd` helpers. |
+| `LumenCore::SidebandClient` | Connects to an Afterglow media Unix socket, negotiates capabilities, uploads images and streams video frames. |
+| `LumenCore::VideoRingPool` | Manages a reusable `memfd` ring buffer with per-slot in-flight frame release tracking. |
+| `LumenCore::MediaInfo` | Holds metadata, audio tracks, subtitle tracks and sorted chapter marks parsed from `ffprobe` JSON. |
+| `LumenCore::AudioSpectrumAnalyzer` | Computes a 16-band audio spectrum and RMS level from signed 16-bit PCM samples. |
+| `LumenCore::PlaylistQueue` | Stores queued media items, thumbnail IDs, filter state and chapter navigation helpers. |
+| `LumenCore::TuiRenderer` | Builds ANSI frames, `OSC 24569` placements, stale-placement removals and the protocol telemetry HUD. |
+| `LumenCore::PlaybackSession` | Coordinates sideband streaming, decoder and audio child processes, visibility pause and user controls. |
+| `LumenCore::version()` | Returns the `LumenCore` version string. |
 
 ## Use
 

@@ -1,0 +1,104 @@
+// SPDX-FileCopyrightText: 2026 Phosphor Works Team
+// SPDX-License-Identifier: LGPL-2.1-or-later
+
+#pragma once
+
+#include <LumenCore/AudioSpectrum.h>
+#include <LumenCore/MediaProbe.h>
+#include <LumenCore/PlaylistQueue.h>
+#include <LumenCore/SidebandClient.h>
+#include <LumenCore/SidebandProtocol.h>
+#include "lumencore_export.h"
+
+#include <QString>
+#include <QVector>
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace LumenCore {
+
+struct CellRect
+{
+    int col = 1; // 1-based terminal column
+    int row = 1; // 1-based terminal row
+    int cols = 0;
+    int rows = 0;
+    bool operator==(const CellRect&) const = default;
+};
+
+struct PlacementOutput
+{
+    CellRect rect;
+    Protocol::PlaceCommand command;
+    bool operator==(const PlacementOutput&) const = default;
+};
+
+struct TuiState
+{
+    QString title;
+    QString subtitle;
+    bool playing = false;
+    bool pausedByVisibility = false;
+    bool muted = false;
+    int volumePercent = 100;
+    double positionSec = 0.0;
+    double durationSec = 0.0;
+    int activeAudioTrack = 0;
+    int activeSubtitleTrack = -1;
+    QVector<MediaTrack> audioTracks;
+    QVector<MediaTrack> subtitleTracks;
+    QVector<ChapterMark> chapters;
+
+    bool splitQueueOpen = false;
+    bool telemetryHudOpen = false;
+    bool filterEditing = false;
+    QString filterText;
+    int selectedQueueRow = 0;
+    int currentQueueIndex = 0;
+    QVector<QueueItem> queueItems;
+    QVector<int> filteredQueueIndices;
+
+    std::uint32_t mainImageId = 0;
+    std::uint32_t mainPlacementId = 1;
+    TelemetrySnapshot telemetry;
+    std::array<float, AudioSpectrumAnalyzer::kBandCount> spectrumBands{};
+    QString statusMessage;
+};
+
+struct TuiFrameOutput
+{
+    std::string ansiBytes;
+    CellRect viewportRect;
+    std::vector<PlacementOutput> placements;
+};
+
+/// Pure ANSI/UTF-8 TUI layout and rendering engine with sideband placement geometry.
+class LUMENCORE_EXPORT TuiRenderer
+{
+public:
+    static constexpr int kMinCols = 40;
+    static constexpr int kMinRows = 14;
+
+    /// Computes a full ANSI frame plus exact OSC 24569 placement rectangles for the viewport and queue thumbnails.
+    [[nodiscard]] static TuiFrameOutput renderFrame(const TuiState& state, int cols, int rows);
+
+    /// Emits OSC 24569 a=remove sequences for any placement in @p previous not present in @p current.
+    [[nodiscard]] static std::string formatStaleRemovals(const std::vector<PlacementOutput>& previous,
+                                                         const std::vector<PlacementOutput>& current);
+
+    /// Formats seconds as MM:SS or H:MM:SS.
+    [[nodiscard]] static std::string formatTimestamp(double seconds);
+
+    /// Renders a chapter-marked progress bar of @p width columns.
+    [[nodiscard]] static std::string renderTimelineBar(double positionSec, double durationSec,
+                                                       const QVector<ChapterMark>& chapters, int width);
+
+    /// Renders a single-row 16-band audio spectrum bar using Unicode block characters.
+    [[nodiscard]] static std::string
+    renderSpectrumBar(const std::array<float, AudioSpectrumAnalyzer::kBandCount>& bands);
+};
+
+} // namespace LumenCore

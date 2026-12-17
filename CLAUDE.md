@@ -20,18 +20,17 @@ fit each prompt.
 
 ## Overview
 
-A terminal media player built on the Afterglow sideband media protocol. Qt 6, C++20 and QML. Application ID `org.phosphor_works.Lumen` (the `.desktop` file, the AppStream id and the
-icon).
+A terminal media player built on the Afterglow sideband media protocol. Qt 6 Core and C++20. Application ID
+`org.phosphor_works.Lumen` (the `.desktop` file, the AppStream id and the icon).
 
 ## Layout
 
 | Folder | What it is |
 | --- | --- |
-| `lumen/src/` | The program: `main.cpp` sets the application up and loads the window |
-| `lumen/qml/` | The `Lumen` QML module (`lumen_ui`, a static library that the program and the tests link). List every QML file in its `qt_add_qml_module` |
-| `lumen/tests/` | Qt Test cases of the application, offscreen |
+| `lumen/src/` | The `lumen` CLI and interactive TUI entry point (`main.cpp`) |
+| `lumen/tests/` | Qt Test cases of the `lumen` executable and CLI flags |
 | `lumen/data/` | The `.desktop` file and the AppStream metadata, which install with the program |
-| `libs/lumen-core/` | `LumenCore`: code that another program could use, as a library of its own (`LGPL-2.1-or-later`) |
+| `libs/lumen-core/` | `LumenCore`: sideband protocol, client, memfd ring pool, media probing, spectrum, queue, TUI renderer and playback session (`LGPL-2.1-or-later`) |
 
 - A new library in `libs/` has the shape of `libs/lumen-core`: its own `CMakeLists.txt`, `project()`, `include/`,
   `src/`, `tests/` and find_package config. Add it in the root `CMakeLists.txt` before the application.
