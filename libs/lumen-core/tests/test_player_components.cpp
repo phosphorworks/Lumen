@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <set>
+#include <string>
 #include <vector>
 
 using namespace LumenCore;
@@ -136,23 +138,74 @@ private Q_SLOTS:
     {
         AudioSpectrumAnalyzer analyzer(48000);
         QCOMPARE(analyzer.bands().size(), std::size_t{48});
-        std::vector<std::int16_t> pcm(1024u * 2u, 0);
-        constexpr double kFreqHz = 440.0;
         constexpr double kTwoPi = 6.283185307179586;
-        for (std::size_t i = 0; i < 1024u; ++i) {
-            const auto sample =
-                static_cast<std::int16_t>(std::sin(kTwoPi * kFreqHz * static_cast<double>(i) / 48000.0) * 20000.0);
-            pcm[i * 2u] = sample;
-            pcm[i * 2u + 1u] = sample;
+
+        auto makeStereoSine = [&](double freqHz, std::size_t frames, std::size_t startFrame) {
+            std::vector<std::int16_t> pcm(frames * 2u, 0);
+            for (std::size_t i = 0; i < frames; ++i) {
+                const auto sample = static_cast<std::int16_t>(
+                    std::sin(kTwoPi * freqHz * static_cast<double>(startFrame + i) / 48000.0) * 20000.0);
+                pcm[i * 2u] = sample;
+                pcm[i * 2u + 1u] = sample;
+            }
+            return pcm;
+        };
+
+        // Guard invalid arguments without crashing or mutating zero state.
+        analyzer.pushInterleavedS16(nullptr, 1024u, 2);
+        const std::vector<std::int16_t> tiny(8u, 1000);
+        analyzer.pushInterleavedS16(tiny.data(), 0u, 2);
+        analyzer.pushInterleavedS16(tiny.data(), 4u, 0);
+        analyzer.pushInterleavedS16(tiny.data(), 4u, 99);
+        QCOMPARE(analyzer.rmsLevel(), 0.0f);
+
+        // Stream 5 chunks of 512 frames (2560 total) so the 2048-sample ring buffer wraps past zero.
+        for (std::size_t chunk = 0; chunk < 5u; ++chunk) {
+            const auto pcm = makeStereoSine(440.0, 512u, chunk * 512u);
+            analyzer.pushInterleavedS16(pcm.data(), 512u, 2);
         }
-        analyzer.pushInterleavedS16(pcm.data(), 1024u, 2);
         QVERIFY(analyzer.rmsLevel() > 0.3f);
-        float maxBand = 0.0f;
-        for (float b : analyzer.bands()) {
-            maxBand = std::max(maxBand, b);
+        std::size_t peak440Idx = 0;
+        float peak440Val = 0.0f;
+        for (std::size_t i = 0; i < analyzer.bands().size(); ++i) {
+            if (analyzer.bands()[i] > peak440Val) {
+                peak440Val = analyzer.bands()[i];
+                peak440Idx = i;
+            }
         }
-        QVERIFY(maxBand > 0.5f);
-        auto hasBrailleGlyph = [](const std::string& s) {
+        QVERIFY(peak440Val > 0.6f);
+        // 440 Hz maps to band ~19 on the 40 Hz..16 kHz log scale. Distant treble stays quiet.
+        QVERIFY(peak440Idx >= 15u && peak440Idx <= 22u);
+        QVERIFY(analyzer.bands()[44] < 0.15f);
+
+        // Verify higher frequency tone peaks in upper bands while bass stays quiet.
+        AudioSpectrumAnalyzer highAnalyzer(48000);
+        for (std::size_t chunk = 0; chunk < 5u; ++chunk) {
+            const auto pcm = makeStereoSine(4000.0, 512u, chunk * 512u);
+            highAnalyzer.pushInterleavedS16(pcm.data(), 512u, 2);
+        }
+        std::size_t peak4kIdx = 0;
+        float peak4kVal = 0.0f;
+        for (std::size_t i = 0; i < highAnalyzer.bands().size(); ++i) {
+            if (highAnalyzer.bands()[i] > peak4kVal) {
+                peak4kVal = highAnalyzer.bands()[i];
+                peak4kIdx = i;
+            }
+        }
+        QVERIFY(peak4kVal > 0.6f);
+        QVERIFY(peak4kIdx > 32u);
+        QVERIFY(highAnalyzer.bands()[3] < 0.15f);
+
+        // Verify reset clears bands, RMS, and ring-buffer state.
+        highAnalyzer.reset();
+        QCOMPARE(highAnalyzer.rmsLevel(), 0.0f);
+        for (float b : highAnalyzer.bands()) {
+            QCOMPARE(b, 0.0f);
+        }
+
+        auto inspectBraille = [](const std::string& s, bool& anyBraille, bool& anyRightDot) {
+            anyBraille = false;
+            anyRightDot = false;
             for (std::size_t i = 0; i + 2 < s.size(); ++i) {
                 const auto b0 = static_cast<unsigned char>(s[i]);
                 const auto b1 = static_cast<unsigned char>(s[i + 1]);
@@ -160,26 +213,65 @@ private Q_SLOTS:
                 if (b0 == 0xE2u && b1 >= 0xA0u && b1 <= 0xA3u && (b2 & 0xC0u) == 0x80u) {
                     const std::uint32_t cp = ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
                     if (cp >= 0x2801u && cp <= 0x28FFu) {
-                        return true;
+                        anyBraille = true;
+                        if (((cp - 0x2800u) & 0xB8u) != 0u) {
+                            anyRightDot = true;
+                        }
                     }
                 }
             }
-            return false;
         };
+
+        auto countDistinctRgbEscapes = [](const std::string& s) {
+            std::set<std::string> colors;
+            std::size_t pos = 0;
+            while ((pos = s.find("\x1b[38;2;", pos)) != std::string::npos) {
+                const std::size_t end = s.find('m', pos);
+                if (end == std::string::npos) {
+                    break;
+                }
+                colors.insert(s.substr(pos, end - pos + 1));
+                pos = end + 1;
+            }
+            return colors.size();
+        };
+
         const auto specRows = TuiRenderer::renderSpectrumRows(analyzer.bands(), 40, 4);
         QCOMPARE(specRows.size(), std::size_t{4});
-        QVERIFY(hasBrailleGlyph(specRows[3]));
+        bool anyBraille = false;
+        for (const auto& row : specRows) {
+            bool rowBraille = false;
+            bool rowRight = false;
+            inspectBraille(row, rowBraille, rowRight);
+            anyBraille |= rowBraille;
+            // Spaced vertical bars draw only left-column dots so adjacent columns stay visually separated.
+            QVERIFY(!rowRight);
+        }
+        QVERIFY(anyBraille);
         QVERIFY(TuiRenderer::renderSpectrumRows(analyzer.bands(), 0, 4).empty());
         QVERIFY(TuiRenderer::renderSpectrumRows(analyzer.bands(), 40, 0).empty());
 
-        for (int i = 0; i < 40; ++i) {
+        // Continuous 24-bit RGB gradient emits more than 12 distinct colors across an active spectrum.
+        std::array<float, AudioSpectrumAnalyzer::kBandCount> fullBands{};
+        fullBands.fill(0.7f);
+        const auto gradRows = TuiRenderer::renderSpectrumRows(fullBands, 40, 4);
+        QCOMPARE(gradRows.size(), std::size_t{4});
+        QVERIFY(countDistinctRgbEscapes(gradRows[3]) > 12u);
+        const std::string gradBar = TuiRenderer::renderSpectrumBar(fullBands);
+        QVERIFY(countDistinctRgbEscapes(gradBar) > 12u);
+
+        for (int i = 0; i < 60; ++i) {
             analyzer.decayStep(0.8f);
         }
         QCOMPARE(analyzer.rmsLevel(), 0.0f);
         const auto silentRows = TuiRenderer::renderSpectrumRows(analyzer.bands(), 40, 4);
         QCOMPARE(silentRows.size(), std::size_t{4});
         for (const auto& row : silentRows) {
-            QVERIFY(!hasBrailleGlyph(row));
+            bool rowBraille = false;
+            bool rowRight = false;
+            inspectBraille(row, rowBraille, rowRight);
+            QVERIFY(!rowBraille);
+            QCOMPARE(countDistinctRgbEscapes(row), std::size_t{0});
         }
     }
 

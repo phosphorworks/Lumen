@@ -33,8 +33,6 @@ constexpr const char* kFgMuted = "\x1b[38;2;110;129;158m";
 constexpr const char* kFgCyan = "\x1b[38;2;79;209;255m";
 constexpr const char* kFgGreen = "\x1b[38;2;76;229;165m";
 constexpr const char* kFgAmber = "\x1b[38;2;242;190;92m";
-constexpr const char* kFgBlue = "\x1b[38;2;95;160;255m";
-constexpr const char* kFgPurple = "\x1b[38;2;165;124;255m";
 constexpr const char* kFgMagenta = "\x1b[38;2;226;103;184m";
 
 void moveCursor(std::string& out, int row, int col)
@@ -398,19 +396,61 @@ const char* slotStateLabel(RingSlotState st, bool isFirstInFlight)
     return "FREE";
 }
 
-const char* spectrumGradientColor(int col, int totalCols)
+struct RgbColor
 {
-    const double t = (totalCols > 1) ? static_cast<double>(col) / static_cast<double>(totalCols - 1) : 0.0;
-    if (t < 0.30) {
-        return kFgCyan;
+    std::uint8_t r = 0;
+    std::uint8_t g = 0;
+    std::uint8_t b = 0;
+    bool operator==(const RgbColor& other) const noexcept = default;
+};
+
+/// Smoothly interpolates a 24-bit RGB gradient from cyan through blue and violet to magenta.
+RgbColor spectrumGradientRgb(int col, int totalCols, double rowHeightRatio)
+{
+    struct Stop
+    {
+        double t;
+        double r;
+        double g;
+        double b;
+    };
+    static constexpr Stop kStops[5] = {
+        {0.00, 56.0, 228.0, 255.0},  {0.28, 74.0, 178.0, 255.0},  {0.56, 126.0, 134.0, 255.0},
+        {0.80, 184.0, 110.0, 238.0}, {1.00, 234.0, 102.0, 186.0},
+    };
+    const double t =
+        (totalCols > 1) ? std::clamp(static_cast<double>(col) / static_cast<double>(totalCols - 1), 0.0, 1.0) : 0.0;
+    double r = kStops[4].r;
+    double g = kStops[4].g;
+    double b = kStops[4].b;
+    for (int i = 0; i < 4; ++i) {
+        if (t <= kStops[i + 1].t) {
+            const double span = kStops[i + 1].t - kStops[i].t;
+            const double u = (span > 0.0) ? ((t - kStops[i].t) / span) : 0.0;
+            r = kStops[i].r + (kStops[i + 1].r - kStops[i].r) * u;
+            g = kStops[i].g + (kStops[i + 1].g - kStops[i].g) * u;
+            b = kStops[i].b + (kStops[i + 1].b - kStops[i].b) * u;
+            break;
+        }
     }
-    if (t < 0.60) {
-        return kFgBlue;
+    const double hRatio = std::isfinite(rowHeightRatio) ? std::clamp(rowHeightRatio, 0.0, 1.0) : 0.0;
+    const double lum = 0.84 + 0.20 * hRatio;
+    const double peakLift = 14.0 * hRatio * hRatio;
+    return RgbColor{
+        static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(r * lum + peakLift)), 0, 255)),
+        static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(g * lum + peakLift)), 0, 255)),
+        static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(b * lum + peakLift)), 0, 255)),
+    };
+}
+
+void appendRgbFg(std::string& out, RgbColor c)
+{
+    char buf[24];
+    const int n = std::snprintf(buf, sizeof(buf), "\x1b[38;2;%u;%u;%um", static_cast<unsigned>(c.r),
+                                static_cast<unsigned>(c.g), static_cast<unsigned>(c.b));
+    if (n > 0 && static_cast<std::size_t>(n) < sizeof(buf)) {
+        out.append(buf, static_cast<std::size_t>(n));
     }
-    if (t < 0.82) {
-        return kFgPurple;
-    }
-    return kFgMagenta;
 }
 
 /// Encodes a 2x4 Braille cell (UTF-8 U+2800..U+28FF) from left/right dot counts (0..4 from bottom).
@@ -500,12 +540,24 @@ std::string TuiRenderer::renderSpectrumBar(const std::array<float, AudioSpectrum
     static constexpr const char* kBlocks[9] = {" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"};
     std::string out;
     const int total = static_cast<int>(bands.size());
+    out.reserve(static_cast<std::size_t>(total) * 24u);
+    RgbColor lastColor{};
+    bool hasColor = false;
     for (int i = 0; i < total; ++i) {
         const float raw = bands[static_cast<std::size_t>(i)];
         const float v = std::isfinite(raw) ? std::clamp(raw, 0.0f, 1.0f) : 0.0f;
-        const int idx = std::clamp(static_cast<int>(std::round(v * 8.0f)), 0, 8);
-        out += spectrumGradientColor(i, total);
-        out += kBlocks[idx];
+        const int idx = std::clamp(static_cast<int>(std::lround(v * 8.0f)), 0, 8);
+        if (idx == 0) {
+            out += ' ';
+        } else {
+            const RgbColor rgb = spectrumGradientRgb(i, total, static_cast<double>(v));
+            if (!hasColor || rgb != lastColor) {
+                appendRgbFg(out, rgb);
+                lastColor = rgb;
+                hasColor = true;
+            }
+            out += kBlocks[idx];
+        }
     }
     return out;
 }
@@ -521,37 +573,48 @@ TuiRenderer::renderSpectrumRows(const std::array<float, AudioSpectrumAnalyzer::k
     const int safeCols = std::min(widthCols, kMaxRenderCols);
     const int safeRows = std::min(heightRows, kMaxRenderRows);
     const int totalDotRows = safeRows * 4;
-    const int subCols = safeCols * 2;
 
-    auto sampleBand = [&](int subCol) -> float {
-        const double pos = (subCols > 1)
-            ? (static_cast<double>(subCol) * static_cast<double>(bands.size() - 1)) / static_cast<double>(subCols - 1)
+    std::vector<int> barDotHeights(static_cast<std::size_t>(safeCols), 0);
+    for (int c = 0; c < safeCols; ++c) {
+        const double pos = (safeCols > 1)
+            ? (static_cast<double>(c) * static_cast<double>(bands.size() - 1u)) / static_cast<double>(safeCols - 1)
             : 0.0;
         const auto lo = static_cast<std::size_t>(std::floor(pos));
-        const auto hi = std::min(bands.size() - 1, lo + 1);
+        const auto hi = std::min(bands.size() - 1u, lo + 1u);
         const double frac = pos - static_cast<double>(lo);
-        const float v = static_cast<float>(bands[lo] * (1.0 - frac) + bands[hi] * frac);
-        return std::clamp(std::isfinite(v) ? v : 0.0f, 0.0f, 1.0f);
-    };
+        const float rawLo = std::isfinite(bands[lo]) ? std::clamp(bands[lo], 0.0f, 1.0f) : 0.0f;
+        const float rawHi = std::isfinite(bands[hi]) ? std::clamp(bands[hi], 0.0f, 1.0f) : 0.0f;
+        const float v =
+            static_cast<float>(static_cast<double>(rawLo) * (1.0 - frac) + static_cast<double>(rawHi) * frac);
+        if (v >= 0.015f) {
+            barDotHeights[static_cast<std::size_t>(c)] =
+                std::clamp(static_cast<int>(std::lround(v * static_cast<float>(totalDotRows))), 1, totalDotRows);
+        }
+    }
 
     rows.resize(static_cast<std::size_t>(safeRows));
     for (int r = 0; r < safeRows; ++r) {
         const int rowBottomDot = (safeRows - 1 - r) * 4;
+        const double rowHeightRatio =
+            (safeRows > 1) ? (static_cast<double>(safeRows - 1 - r) / static_cast<double>(safeRows - 1)) : 1.0;
         std::string line;
-        line.reserve(static_cast<std::size_t>(safeCols) * 18u);
+        line.reserve(static_cast<std::size_t>(safeCols) * 24u);
+        RgbColor lastColor{};
+        bool hasColor = false;
         for (int c = 0; c < safeCols; ++c) {
-            const float lv = sampleBand(c * 2);
-            const float rv = sampleBand(c * 2 + 1);
-            const int lTotal = static_cast<int>(std::round(lv * static_cast<float>(totalDotRows)));
-            const int rTotal = static_cast<int>(std::round(rv * static_cast<float>(totalDotRows)));
-            const int lDots = std::clamp(lTotal - rowBottomDot, 0, 4);
-            const int rDots = std::clamp(rTotal - rowBottomDot, 0, 4);
-            line += spectrumGradientColor(c, safeCols);
-            if (lDots == 0 && rDots == 0) {
+            const int dots = std::clamp(barDotHeights[static_cast<std::size_t>(c)] - rowBottomDot, 0, 4);
+            if (dots == 0) {
                 line += ' ';
-            } else {
-                line += brailleCell(lDots, rDots);
+                continue;
             }
+            const RgbColor rgb = spectrumGradientRgb(c, safeCols, rowHeightRatio);
+            if (!hasColor || rgb != lastColor) {
+                appendRgbFg(line, rgb);
+                lastColor = rgb;
+                hasColor = true;
+            }
+            // Emit one vertical Braille column per cell so adjacent bars stay cleanly separated.
+            line += brailleCell(dots, 0);
         }
         rows[static_cast<std::size_t>(r)] = std::move(line);
     }
