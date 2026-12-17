@@ -4,6 +4,7 @@
 #include <LumenCore/TuiRenderer.h>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <initializer_list>
@@ -557,6 +558,44 @@ TuiRenderer::renderSpectrumRows(const std::array<float, AudioSpectrumAnalyzer::k
     return rows;
 }
 
+std::optional<SgrMouseEvent> TuiRenderer::parseSgrMouse(std::string_view csiBody)
+{
+    if (csiBody.size() < 7 || csiBody.front() != '<') {
+        return std::nullopt;
+    }
+    const char term = csiBody.back();
+    if (term != 'M' && term != 'm') {
+        return std::nullopt;
+    }
+    const std::string_view inner = csiBody.substr(1, csiBody.size() - 2);
+    const std::size_t s1 = inner.find(';');
+    if (s1 == std::string_view::npos) {
+        return std::nullopt;
+    }
+    const std::size_t s2 = inner.find(';', s1 + 1);
+    if (s2 == std::string_view::npos || inner.find(';', s2 + 1) != std::string_view::npos) {
+        return std::nullopt;
+    }
+    auto parseInt = [](std::string_view tok, int& outVal) -> bool {
+        if (tok.empty()) {
+            return false;
+        }
+        const auto [ptr, ec] = std::from_chars(tok.data(), tok.data() + tok.size(), outVal);
+        return ec == std::errc{} && ptr == tok.data() + tok.size();
+    };
+    int btn = -1;
+    int col = 0;
+    int row = 0;
+    if (!parseInt(inner.substr(0, s1), btn) || !parseInt(inner.substr(s1 + 1, s2 - s1 - 1), col)
+        || !parseInt(inner.substr(s2 + 1), row)) {
+        return std::nullopt;
+    }
+    if (btn < 0 || col < 1 || row < 1 || col > kMaxRenderCols * 4 || row > kMaxRenderRows * 4) {
+        return std::nullopt;
+    }
+    return SgrMouseEvent{btn, col, row, term == 'M'};
+}
+
 std::string TuiRenderer::formatStaleRemovals(const std::vector<PlacementOutput>& previous,
                                              const std::vector<PlacementOutput>& current)
 {
@@ -724,7 +763,8 @@ TuiFrameOutput TuiRenderer::renderFrame(const TuiState& state, int cols, int row
     // 3. VIDEO VIEWPORT Card (Left Top)
     std::string vpLeftTitle = "VIDEO VIEWPORT";
     if (state.telemetry.connected && state.mainImageId != 0) {
-        vpLeftTitle += " · id=" + std::to_string(state.mainImageId) + " (LiveVideoSource)";
+        vpLeftTitle += " · id=" + std::to_string(state.mainImageId)
+            + (state.telemetry.usingRingPool ? " (LiveVideoSource)" : " (v1 Sideband)");
     } else {
         vpLeftTitle += " · Fallback TUI";
     }
@@ -788,16 +828,19 @@ TuiFrameOutput TuiRenderer::renderFrame(const TuiState& state, int cols, int row
         }
 
         if (!state.activeSubtitleText.isEmpty() && vpH >= 6 && innerW >= 16) {
-            int subCols = 0;
-            const std::string subText = " " + state.activeSubtitleText.toStdString() + " ";
-            const std::string cleanSub = sanitizeAndTrim(subText, innerW - 4, &subCols);
-            const int subX = 2 + std::max(0, (innerW - subCols) / 2);
-            const int subY = bodyTop + vpH - 2;
-            moveCursor(out, subY, subX);
-            out += kBgPillDark;
-            out += kFgText;
-            out += cleanSub;
-            out += kReset;
+            int rawSubCols = 0;
+            const std::string cleanRaw =
+                sanitizeAndTrim(state.activeSubtitleText.toStdString(), innerW - 6, &rawSubCols);
+            if (rawSubCols > 0) {
+                const int subCols = rawSubCols + 2;
+                const int subX = 2 + std::max(0, (innerW - subCols) / 2);
+                const int subY = bodyTop + vpH - 2;
+                moveCursor(out, subY, subX);
+                out += kBgPillDark;
+                out += kFgText;
+                out += " " + cleanRaw + " ";
+                out += kReset;
+            }
         }
     } else {
         const int midRow = bodyTop + vpH / 2;
@@ -854,6 +897,7 @@ TuiFrameOutput TuiRenderer::renderFrame(const TuiState& state, int cols, int row
         const std::string curTs = formatTimestamp(state.positionSec);
         const std::string durTs = formatTimestamp(state.durationSec);
         const int barW = std::max(1, tInnerW - static_cast<int>(curTs.size() + durTs.size()) - 2);
+        frame.hitLayout.timelineBarRect = CellRect{3 + static_cast<int>(curTs.size()) + 1, transportTop + 1, barW, 1};
         out += kBold;
         out += kFgCyan;
         out += curTs;
@@ -868,20 +912,53 @@ TuiFrameOutput TuiRenderer::renderFrame(const TuiState& state, int cols, int row
     }
 
     if (transportH >= 5) {
-        moveCursor(out, transportTop + 2, 3);
+        const int btnRow = transportTop + 2;
+        moveCursor(out, btnRow, 3);
         out += kBgCard;
         const std::string playBtn = state.playing ? "|| Pause" : "▶ Play";
         const std::string playShort = state.playing ? "||" : "▶";
-        std::string leftBtns;
+        struct LeftBtnSpec
+        {
+            std::string label;
+            CellRect* target = nullptr;
+        };
+        std::vector<LeftBtnSpec> btnSpecs;
         if (tInnerW >= 112) {
-            leftBtns = "[|< Prev] [<< -5s] [ " + playBtn + " ] [+5s >>] [Next >|]";
+            btnSpecs = {
+                {"[|< Prev]", &frame.hitLayout.btnPrevRect},           {"[<< -5s]", &frame.hitLayout.btnSeekBackRect},
+                {"[ " + playBtn + " ]", &frame.hitLayout.btnPlayRect}, {"[+5s >>]", &frame.hitLayout.btnSeekFwdRect},
+                {"[Next >|]", &frame.hitLayout.btnNextRect},
+            };
         } else if (tInnerW >= 50) {
-            leftBtns = "[|<] [<<] [" + playBtn + "] [>>] [>|]";
+            btnSpecs = {
+                {"[|<]", &frame.hitLayout.btnPrevRect},
+                {"[<<]", &frame.hitLayout.btnSeekBackRect},
+                {"[" + playBtn + "]", &frame.hitLayout.btnPlayRect},
+                {"[>>]", &frame.hitLayout.btnSeekFwdRect},
+                {"[>|]", &frame.hitLayout.btnNextRect},
+            };
         } else {
-            leftBtns = "[" + playShort + "]";
+            btnSpecs = {{"[" + playShort + "]", &frame.hitLayout.btnPlayRect}};
         }
         int leftBtnCols = 0;
-        const std::string cleanBtns = sanitizeAndTrim(leftBtns, tInnerW, &leftBtnCols);
+        std::string cleanBtns;
+        for (const auto& spec : btnSpecs) {
+            int bCols = 0;
+            const std::string clean = sanitizeAndTrim(spec.label, tInnerW - leftBtnCols, &bCols);
+            const int sep = cleanBtns.empty() ? 0 : 1;
+            if (bCols <= 0 || leftBtnCols + sep + bCols > tInnerW) {
+                break;
+            }
+            if (sep > 0) {
+                cleanBtns += ' ';
+                leftBtnCols += 1;
+            }
+            if (spec.target) {
+                *spec.target = CellRect{3 + leftBtnCols, btnRow, bCols, 1};
+            }
+            cleanBtns += clean;
+            leftBtnCols += bCols;
+        }
         out += kFgText;
         out += cleanBtns;
 
@@ -915,35 +992,46 @@ TuiFrameOutput TuiRenderer::renderFrame(const TuiState& state, int cols, int row
         const int volFill = state.muted ? 0 : std::clamp((volPct * volBarLen) / 100, 0, volBarLen);
         const std::string volBar = repeatStr("━", volFill) + repeatStr("─", volBarLen - volFill);
 
-        const std::vector<std::string> pillOrder = {
-            volStr + " " + volBar,
-            "[" + audBadge + "]",
-            "[" + subBadge + "]",
-            std::string(spdBuf),
+        struct RightPillSpec
+        {
+            std::string text;
+            int cols = 0;
+            CellRect* target = nullptr;
+            bool isVol = false;
+        };
+        const std::vector<RightPillSpec> pillOrder = {
+            {volStr + " " + volBar, 0, &frame.hitLayout.btnVolRect, true},
+            {"[" + audBadge + "]", 0, &frame.hitLayout.btnAudioRect, false},
+            {"[" + subBadge + "]", 0, &frame.hitLayout.btnSubRect, false},
+            {std::string(spdBuf), 0, &frame.hitLayout.btnSpeedRect, false},
         };
         const int availRight = std::max(0, tInnerW - leftBtnCols - 2);
-        std::vector<std::string> chosen;
+        std::vector<RightPillSpec> chosen;
         int rcCols = 0;
         for (const auto& pill : pillOrder) {
             int pCols = 0;
-            const std::string cleanPill = sanitizeAndTrim(pill, availRight + 2, &pCols);
+            const std::string cleanPill = sanitizeAndTrim(pill.text, availRight + 2, &pCols);
             const int needed = pCols + (chosen.empty() ? 0 : 2);
             if (rcCols + needed <= availRight) {
-                chosen.push_back(cleanPill);
+                chosen.push_back(RightPillSpec{cleanPill, pCols, pill.target, pill.isVol});
                 rcCols += needed;
             }
         }
-        std::string rightControls;
-        for (auto it = chosen.rbegin(); it != chosen.rend(); ++it) {
-            if (!rightControls.empty()) {
-                rightControls += "  ";
-            }
-            rightControls += *it;
-        }
         const int pad = std::max(0, tInnerW - leftBtnCols - rcCols);
         out += std::string(static_cast<std::size_t>(pad), ' ');
-        out += kFgCyan;
-        out += rightControls;
+        int curCol = 3 + leftBtnCols + pad;
+        for (auto it = chosen.rbegin(); it != chosen.rend(); ++it) {
+            if (it != chosen.rbegin()) {
+                out += "  ";
+                curCol += 2;
+            }
+            if (it->target) {
+                *it->target = CellRect{curCol, btnRow, it->cols, 1};
+            }
+            out += it->isVol ? (state.muted ? kFgAmber : kFgGreen) : kFgCyan;
+            out += it->text;
+            curCol += it->cols;
+        }
         out += kReset;
     }
 
@@ -988,6 +1076,7 @@ TuiFrameOutput TuiRenderer::renderFrame(const TuiState& state, int cols, int row
 
         // 5a. QUEUE Panel
         if (showQueue && queueH >= 4) {
+            frame.hitLayout.queuePanelRect = CellRect{rightX, bodyTop, rightW, queueH};
             const std::string qTitle = "QUEUE · " + std::to_string(state.filteredQueueIndices.size()) + " ITEMS";
             drawCard(out, bodyTop, rightX, rightW, queueH, kFgBorder, kBgCard, qTitle, "v1 sideband thumbs", kFgCyan,
                      kFgMuted, "v1 thumbs");
@@ -1019,6 +1108,7 @@ TuiFrameOutput TuiRenderer::renderFrame(const TuiState& state, int cols, int row
                 const bool isSel = (filteredRow == state.selectedQueueRow);
                 const int cy = cardAreaTop + slot * cardH;
                 const int cx = rightX + 2;
+                frame.hitLayout.queueCardRects.push_back(QueueHitRect{CellRect{cx, cy, cardW, cardH}, filteredRow});
 
                 if (cardH >= 4) {
                     const char* cardBorder = (isCur || isSel) ? kFgBorderCyan : kFgBorder;
@@ -1048,7 +1138,10 @@ TuiFrameOutput TuiRenderer::renderFrame(const TuiState& state, int cols, int row
                                 out += kFgBorder;
                                 if (tr == thumbRows / 2) {
                                     out += kFgCyan;
-                                    out += fitText(isCur ? "   ▶ v2" : "   ◉ v1", thumbCols);
+                                    const char* phLabel = (isCur && state.telemetry.usingRingPool)
+                                        ? "   ▶ v2"
+                                        : (isCur ? "   ▶ v1" : "   ◉ v1");
+                                    out += fitText(phLabel, thumbCols);
                                 } else {
                                     out += std::string(static_cast<std::size_t>(thumbCols), ' ');
                                 }
@@ -1272,7 +1365,8 @@ TuiFrameOutput TuiRenderer::renderFrame(const TuiState& state, int cols, int row
     // 6. Bottom Footer Key Hint Bar (row h, complete keycap hints without mid-word truncation)
     moveCursor(out, h, 1);
     out += kBgBase;
-    const std::string rightFooter = pickFitting(w / 2,
+    const int footerRightCap = std::max(0, w - 122);
+    const std::string rightFooter = pickFitting(footerRightCap,
                                                 {"aglow media stream · zero bundled codecs (system ffmpeg) ",
                                                  "aglow media · zero bundled codecs ", "zero bundled codecs "});
     int rightFooterCols = 0;
@@ -1284,17 +1378,18 @@ TuiFrameOutput TuiRenderer::renderFrame(const TuiState& state, int cols, int row
     const char* verticalHint = queueShown ? "[↑/↓] Select" : "[↑/↓] Vol";
     const char* hintTokens[] = {
         "[Space] Play/Pause", "[←/→] Seek ±5s", verticalHint,    "[f] Full-pane", "[s] Sub",
-        "[a] Audio",          "[v] Queue",      "[t] Telemetry", "[q] Quit",
+        "[a] Audio",          "[v] Queue",      "[t] Telemetry", "[p] v1/v2",     "[q] Quit",
     };
     std::string leftHints = " ";
     int leftUsed = 1;
+    const int tokenGap = (leftBudget >= 132) ? 2 : 1;
     for (const char* tok : hintTokens) {
         int tokCols = 0;
         (void)sanitizeAndTrim(tok, leftBudget + 2, &tokCols);
-        const int sep = (leftUsed > 1) ? 2 : 0;
+        const int sep = (leftUsed > 1) ? tokenGap : 0;
         if (leftUsed + sep + tokCols <= leftBudget) {
             if (sep > 0) {
-                leftHints += "  ";
+                leftHints.append(static_cast<std::size_t>(sep), ' ');
             }
             leftHints += tok;
             leftUsed += sep + tokCols;

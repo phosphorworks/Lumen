@@ -102,7 +102,7 @@ struct TerminalGuard
         }
         active = true;
         if (altScreen) {
-            writeStdoutAll("\x1b[?1049h\x1b[2J\x1b[H\x1b[?25l");
+            writeStdoutAll("\x1b[?1049h\x1b[2J\x1b[H\x1b[?25l\x1b[?1000h\x1b[?1006h");
             altScreenActive = true;
         }
         return true;
@@ -115,7 +115,7 @@ struct TerminalGuard
         }
         if (active) {
             if (altScreenActive) {
-                writeStdoutAll("\x1b[?25h\x1b[0m\x1b[?1049l");
+                writeStdoutAll("\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[0m\x1b[?1049l");
                 altScreenActive = false;
             } else {
                 writeStdoutAll("\x1b[?25h\x1b[0m");
@@ -285,59 +285,100 @@ void handleArrowKey(LumenCore::PlaybackSession& session, char finalByte, bool sp
     }
 }
 
-void handleKeyBytes(LumenCore::PlaybackSession& session, std::string_view input)
+void handleKeyBytes(LumenCore::PlaybackSession& session, std::string& inputBuf, const LumenCore::HitLayout& hitLayout,
+                    bool flushIncompleteEsc)
 {
     auto st = session.snapshotState();
     QString filter = st.filterText;
+    const std::string_view input(inputBuf);
+    std::size_t consumed = 0;
 
     for (std::size_t i = 0; i < input.size();) {
         const char c = input[i];
 
         if (c == '\x1b') {
-            if (i + 1 < input.size() && input[i + 1] == '[') {
+            if (i + 1 >= input.size()) {
+                if (!flushIncompleteEsc) {
+                    break;
+                }
+                if (st.filterEditing) {
+                    session.setFilterEditing(false);
+                    st.filterEditing = false;
+                }
+                ++i;
+                consumed = i;
+                continue;
+            }
+            if (input[i + 1] == '[') {
                 // Consume a complete CSI sequence: ESC [ <params/intermediates> <0x40..0x7E>.
                 std::size_t j = i + 2;
+                bool complete = false;
                 while (j < input.size()) {
                     const auto b = static_cast<unsigned char>(input[j]);
                     if (b >= 0x40 && b <= 0x7E) {
-                        if (!st.filterEditing && j == i + 2) {
-                            handleArrowKey(session, input[j], st.splitQueueOpen && !st.fullpane);
+                        const std::string_view csiBody = input.substr(i + 2, j - (i + 2) + 1);
+                        if (!st.filterEditing) {
+                            if (csiBody.size() == 1) {
+                                handleArrowKey(session, input[j], st.splitQueueOpen && !st.fullpane);
+                            } else if (csiBody.front() == '<') {
+                                if (const auto mev = LumenCore::TuiRenderer::parseSgrMouse(csiBody); mev.has_value()) {
+                                    session.handleMouseEvent(*mev, hitLayout);
+                                    st = session.snapshotState();
+                                }
+                            }
                         }
                         ++j;
+                        complete = true;
                         break;
                     }
                     ++j;
                 }
+                if (!complete && !flushIncompleteEsc && (input.size() - i) < 64) {
+                    break;
+                }
                 i = j;
+                consumed = i;
                 continue;
             }
-            if (i + 1 < input.size() && input[i + 1] == ']') {
+            if (input[i + 1] == ']') {
                 // Consume an OSC sequence terminated by BEL or ST.
                 std::size_t j = i + 2;
+                bool complete = false;
                 while (j < input.size()) {
                     if (input[j] == '\x07') {
                         ++j;
+                        complete = true;
                         break;
                     }
                     if (input[j] == '\x1b' && j + 1 < input.size() && input[j + 1] == '\\') {
                         j += 2;
+                        complete = true;
                         break;
                     }
                     ++j;
                 }
+                if (!complete && !flushIncompleteEsc && (input.size() - i) < 256) {
+                    break;
+                }
                 i = j;
+                consumed = i;
                 continue;
             }
-            if (i + 1 < input.size() && input[i + 1] == 'O') {
+            if (input[i + 1] == 'O') {
                 // SS3 sequence (application cursor keys, F1-F4).
-                if (i + 2 < input.size()) {
-                    if (!st.filterEditing) {
-                        handleArrowKey(session, input[i + 2], st.splitQueueOpen && !st.fullpane);
+                if (i + 2 >= input.size()) {
+                    if (!flushIncompleteEsc) {
+                        break;
                     }
-                    i += 3;
-                } else {
                     i += 2;
+                    consumed = i;
+                    continue;
                 }
+                if (!st.filterEditing) {
+                    handleArrowKey(session, input[i + 2], st.splitQueueOpen && !st.fullpane);
+                }
+                i += 3;
+                consumed = i;
                 continue;
             }
             if (st.filterEditing) {
@@ -345,6 +386,7 @@ void handleKeyBytes(LumenCore::PlaybackSession& session, std::string_view input)
                 st.filterEditing = false;
             }
             ++i;
+            consumed = i;
             continue;
         }
 
@@ -362,6 +404,7 @@ void handleKeyBytes(LumenCore::PlaybackSession& session, std::string_view input)
                 session.setFilter(filter);
             }
             ++i;
+            consumed = i;
             continue;
         }
 
@@ -383,8 +426,23 @@ void handleKeyBytes(LumenCore::PlaybackSession& session, std::string_view input)
         case 'n':
             session.nextTrack();
             break;
-        case 'p':
+        case 'P':
             session.previousTrack();
+            break;
+        case 'p':
+            session.toggleTransportMode();
+            break;
+        case '<':
+        case '{':
+            session.adjustSpeed(-0.25);
+            break;
+        case '>':
+        case '}':
+            session.adjustSpeed(0.25);
+            break;
+        case 0x7f:
+        case '\b':
+            session.resetSpeed();
             break;
         case 'a':
             session.cycleAudioTrack();
@@ -435,6 +493,10 @@ void handleKeyBytes(LumenCore::PlaybackSession& session, std::string_view input)
             break;
         }
         ++i;
+        consumed = i;
+    }
+    if (consumed > 0) {
+        inputBuf.erase(0, consumed);
     }
 }
 
@@ -566,6 +628,9 @@ int main(int argc, char* argv[])
     int rows = 30;
     queryTerminalSize(cols, rows);
     std::vector<LumenCore::PlacementOutput> previousPlacements;
+    LumenCore::HitLayout lastHitLayout;
+    std::string pendingInput;
+    auto lastInputTime = std::chrono::steady_clock::now();
 
     while (session.isRunning() && g_stopRequested == 0) {
         if (g_resizeRequested != 0) {
@@ -576,10 +641,22 @@ int main(int argc, char* argv[])
         pfd.fd = STDIN_FILENO;
         pfd.events = POLLIN;
         if (::poll(&pfd, 1, 16) > 0 && (pfd.revents & POLLIN) != 0) {
-            char keyBuf[64];
+            char keyBuf[512];
             const ssize_t n = ::read(STDIN_FILENO, keyBuf, sizeof(keyBuf));
             if (n > 0) {
-                handleKeyBytes(session, std::string_view(keyBuf, static_cast<std::size_t>(n)));
+                constexpr std::size_t kMaxPendingInput = 4096;
+                const std::size_t room =
+                    pendingInput.size() < kMaxPendingInput ? (kMaxPendingInput - pendingInput.size()) : 0;
+                pendingInput.append(keyBuf, std::min(static_cast<std::size_t>(n), room));
+                lastInputTime = std::chrono::steady_clock::now();
+                handleKeyBytes(session, pendingInput, lastHitLayout, false);
+            }
+        } else if (!pendingInput.empty()) {
+            const auto ageMs =
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - lastInputTime)
+                    .count();
+            if (ageMs >= 50) {
+                handleKeyBytes(session, pendingInput, lastHitLayout, true);
             }
         }
         session.tick();
@@ -590,6 +667,7 @@ int main(int argc, char* argv[])
         }
         writeStdoutAll(frame.ansiBytes);
         previousPlacements = frame.placements;
+        lastHitLayout = frame.hitLayout;
     }
 
     term.leave(session.removePlacementSequences());

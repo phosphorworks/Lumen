@@ -41,6 +41,14 @@ struct ChapterMark
     bool operator==(const ChapterMark&) const = default;
 };
 
+struct SubtitleCue
+{
+    double startSec = 0.0;
+    double endSec = 0.0;
+    QString text;
+    bool operator==(const SubtitleCue&) const = default;
+};
+
 struct MediaInfo
 {
     QString path;
@@ -74,5 +82,15 @@ LUMENCORE_EXPORT std::optional<MediaInfo> probeMediaFile(const QString& filePath
 LUMENCORE_EXPORT QByteArray extractThumbnailPng(const QString& filePath, std::uint32_t maxWidthPx = 320,
                                                 std::uint32_t maxHeightPx = 180, double seekSec = 2.0,
                                                 int timeoutMs = 8000);
+
+/// Parses WebVTT cue text into sorted SubtitleCue entries with formatting tags stripped.
+LUMENCORE_EXPORT QVector<SubtitleCue> parseWebVtt(const QByteArray& vttBytes);
+
+/// Extracts a text subtitle stream as WebVTT via system `ffmpeg` and parses its cues.
+LUMENCORE_EXPORT QVector<SubtitleCue> extractSubtitlesVtt(const QString& filePath, int streamIndex,
+                                                          int timeoutMs = 4000);
+
+/// Returns the active subtitle cue text at @p positionSec, or an empty string if none is active.
+LUMENCORE_EXPORT QString activeSubtitleAt(const QVector<SubtitleCue>& cues, double positionSec);
 
 } // namespace LumenCore

@@ -9,3 +9,4 @@
 - Add system `ffprobe` and `ffmpeg` media probing, decoding, PipeWire and ALSA audio output, and a 48-band real-time audio spectrum analyzer.
 - Add the `lumen` terminal media player with bordered viewport and transport cards, a multi-row Braille spectrum, and full-pane mode.
 - Add filterable queue cards with v1 thumbnails, a docked protocol telemetry panel with ring slot cards, visibility pause, and fallback mode.
+- Add live WebVTT subtitle decoding and overlays, playback speed control, live v1 and v2 transport switching, and SGR mouse input.

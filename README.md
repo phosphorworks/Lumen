@@ -12,6 +12,7 @@ A terminal media player built on the Afterglow sideband media protocol.
 - Probes metadata with system `ffprobe` and decodes video and audio through system `ffmpeg` without bundled codecs.
 - Pauses video decoding when `MEDIA_CONTROL(VISIBILITY)` reports a hidden pane.
 - Renders bordered viewport and transport cards, a multi-row 48-band Braille spectrum, filterable queue cards with v1 thumbnails, and a docked protocol telemetry panel.
+- Supports live text subtitle overlays, playback speed control, live v1 and v2 transport switching, and SGR mouse controls.
 
 ## Install
 

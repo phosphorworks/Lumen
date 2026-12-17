@@ -63,6 +63,10 @@ public:
     void cycleSubtitleTrack();
     void adjustVolume(int deltaPercent);
     void toggleMute();
+    void adjustSpeed(double delta);
+    void resetSpeed();
+    void cycleSpeed();
+    bool toggleTransportMode();
     void toggleSplitQueue();
     void toggleTelemetryHud();
     void toggleFullpane();
@@ -72,6 +76,7 @@ public:
     void setFilterEditing(bool editing);
     void moveQueueSelection(int delta);
     void activateSelectedQueueItem();
+    bool handleMouseEvent(const SgrMouseEvent& ev, const HitLayout& layout);
 
     [[nodiscard]] bool isRunning() const noexcept
     {
@@ -89,13 +94,17 @@ public:
     void handleStreamEvent(const SidebandClient::StreamEvent& event);
 
 private:
+    bool canDecodeVideo() const noexcept;
+    bool setupVideoTransportForCurrentItem();
+    void loadActiveSubtitleCues();
+    void restartDecodersIfPlaying();
     bool startVideoDecoder(double startSec);
     bool startAudioDecoder(double startSec);
     void pumpVideoDecoder();
     void pumpAudioDecoder();
     void pumpServerEvents();
     void uploadNextQueueThumbnail();
-    void computeTargetVideoSize(std::uint32_t& outW, std::uint32_t& outH) const;
+    void computeTargetVideoSize(std::uint32_t& outW, std::uint32_t& outH, std::uint32_t maxCap = 1280u) const;
 
     PlaybackConfig m_config;
     SidebandClient m_client;
@@ -112,17 +121,22 @@ private:
     std::uint32_t m_streamId = 0;
     std::uint32_t m_mainImageId = 0;
     std::uint32_t m_poolId = 1;
+    std::uint32_t m_v1VideoWidthPx = 0;
+    std::uint32_t m_v1VideoHeightPx = 0;
     std::uint64_t m_nextFrameId = 1;
 
     bool m_running = true;
     bool m_playing = false;
     bool m_paneVisible = true;
     bool m_muted = false;
+    bool m_preferV1Transport = false;
     int m_volumePercent = 100;
+    double m_playbackSpeed = 1.0;
     double m_positionSec = 0.0;
     double m_durationSec = 0.0;
     int m_activeAudioTrack = 0;
     int m_activeSubtitleTrack = -1;
+    QVector<SubtitleCue> m_subtitleCues;
     bool m_splitQueueOpen = true;
     bool m_telemetryHudOpen = true;
     bool m_fullpane = false;

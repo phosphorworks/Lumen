@@ -22,8 +22,8 @@ executable owns CLI parsing, raw TTY setup, signal handling and the top-level ev
 | `LumenCore::MediaInfo` | Holds metadata, audio tracks, subtitle tracks and sorted chapter marks parsed from `ffprobe` JSON. |
 | `LumenCore::AudioSpectrumAnalyzer` | Computes a 48-band audio spectrum and RMS level from signed 16-bit PCM samples. |
 | `LumenCore::PlaylistQueue` | Stores queued media items, thumbnail IDs, filter state and chapter navigation helpers. |
-| `LumenCore::TuiRenderer` | Builds ANSI frames, `OSC 24569` placements, stale-placement removals and the protocol telemetry panel. |
-| `LumenCore::PlaybackSession` | Coordinates sideband streaming, decoder and audio child processes, visibility pause and user controls. |
+| `LumenCore::TuiRenderer` | Builds ANSI frames, `OSC 24569` placements, SGR mouse hit layouts and the protocol telemetry panel. |
+| `LumenCore::PlaybackSession` | Coordinates sideband streaming, decoder and audio child processes, subtitles, speed, mouse and user controls. |
 | `LumenCore::version()` | Returns the `LumenCore` version string. |
 
 ## Use
