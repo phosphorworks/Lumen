@@ -15,7 +15,9 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace LumenCore {
@@ -27,6 +29,42 @@ struct CellRect
     int cols = 0;
     int rows = 0;
     bool operator==(const CellRect&) const = default;
+    [[nodiscard]] bool contains(int testCol, int testRow) const noexcept
+    {
+        return cols > 0 && rows > 0 && testCol >= col && testCol < col + cols && testRow >= row && testRow < row + rows;
+    }
+};
+
+struct SgrMouseEvent
+{
+    int button = 0; // 0=left, 1=middle, 2=right, 64=wheelUp, 65=wheelDown
+    int col = 1; // 1-based terminal column
+    int row = 1; // 1-based terminal row
+    bool pressed = false;
+    bool operator==(const SgrMouseEvent&) const = default;
+};
+
+struct QueueHitRect
+{
+    CellRect rect;
+    int filteredRow = 0;
+    bool operator==(const QueueHitRect&) const = default;
+};
+
+struct HitLayout
+{
+    CellRect timelineBarRect;
+    CellRect btnPrevRect;
+    CellRect btnSeekBackRect;
+    CellRect btnPlayRect;
+    CellRect btnSeekFwdRect;
+    CellRect btnNextRect;
+    CellRect btnSpeedRect;
+    CellRect btnSubRect;
+    CellRect btnAudioRect;
+    CellRect btnVolRect;
+    CellRect queuePanelRect;
+    std::vector<QueueHitRect> queueCardRects;
 };
 
 struct PlacementOutput
@@ -76,6 +114,7 @@ struct TuiFrameOutput
 {
     std::string ansiBytes;
     CellRect viewportRect;
+    HitLayout hitLayout;
     std::vector<PlacementOutput> placements;
 };
 
@@ -108,6 +147,9 @@ public:
     [[nodiscard]] static std::vector<std::string>
     renderSpectrumRows(const std::array<float, AudioSpectrumAnalyzer::kBandCount>& bands, int widthCols,
                        int heightRows);
+
+    /// Parses an SGR 1006 CSI mouse body (`<Cb;Cx;CyM` or `<Cb;Cx;Cym`) without the leading `ESC [`.
+    [[nodiscard]] static std::optional<SgrMouseEvent> parseSgrMouse(std::string_view csiBody);
 };
 
 } // namespace LumenCore

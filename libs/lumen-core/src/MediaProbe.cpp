@@ -11,6 +11,7 @@
 #include <QStandardPaths>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace LumenCore {
@@ -303,6 +304,207 @@ QByteArray extractThumbnailPng(const QString& filePath, std::uint32_t maxWidthPx
         png = runOnce(0.0);
     }
     return png;
+}
+
+namespace {
+
+std::optional<double> parseVttTimestamp(const QString& raw)
+{
+    QString s = raw.trimmed();
+    s.replace(QLatin1Char(','), QLatin1Char('.'));
+    const QStringList parts = s.split(QLatin1Char(':'));
+    if (parts.size() != 2 && parts.size() != 3) {
+        return std::nullopt;
+    }
+    bool okH = true;
+    bool okM = false;
+    bool okS = false;
+    const int hrs = (parts.size() == 3) ? parts[0].toInt(&okH) : 0;
+    const int mins = parts[parts.size() - 2].toInt(&okM);
+    const double secs = parts[parts.size() - 1].toDouble(&okS);
+    if (!okH || !okM || !okS || hrs < 0 || mins < 0 || mins >= 60 || !std::isfinite(secs) || secs < 0.0
+        || secs >= 60.0) {
+        return std::nullopt;
+    }
+    return static_cast<double>(hrs) * 3600.0 + static_cast<double>(mins) * 60.0 + secs;
+}
+
+QString stripSubtitleMarkup(const QString& raw)
+{
+    QString out;
+    out.reserve(raw.size());
+    bool inAngle = false;
+    bool inBrace = false;
+    for (const QChar ch : raw) {
+        if (ch == QLatin1Char('<')) {
+            inAngle = true;
+            continue;
+        }
+        if (ch == QLatin1Char('>') && inAngle) {
+            inAngle = false;
+            continue;
+        }
+        if (ch == QLatin1Char('{')) {
+            inBrace = true;
+            continue;
+        }
+        if (ch == QLatin1Char('}') && inBrace) {
+            inBrace = false;
+            continue;
+        }
+        if (!inAngle && !inBrace) {
+            out.append(ch);
+        }
+    }
+    out.replace(QLatin1String("&lt;"), QLatin1String("<"));
+    out.replace(QLatin1String("&gt;"), QLatin1String(">"));
+    out.replace(QLatin1String("&nbsp;"), QLatin1String(" "));
+    out.replace(QLatin1String("&amp;"), QLatin1String("&"));
+    return out.simplified();
+}
+
+} // namespace
+
+QVector<SubtitleCue> parseWebVtt(const QByteArray& vttBytes)
+{
+    constexpr int kMaxSubtitleCues = 50000;
+    QString text = QString::fromUtf8(vttBytes);
+    if (text.startsWith(QChar(0xFEFF))) {
+        text.remove(0, 1);
+    }
+    text.replace(QLatin1String("\r\n"), QLatin1String("\n"));
+    text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    QVector<SubtitleCue> cues;
+    int i = 0;
+    while (i < lines.size() && cues.size() < kMaxSubtitleCues) {
+        const QString line = lines[i].trimmed();
+        const qsizetype arrow = line.indexOf(QLatin1String("-->"));
+        if (arrow < 0) {
+            ++i;
+            continue;
+        }
+        const QString left = line.left(arrow).trimmed();
+        const QString rightAll = line.mid(arrow + 3).trimmed();
+        qsizetype wsPos = 0;
+        while (wsPos < rightAll.size() && !rightAll[wsPos].isSpace()) {
+            ++wsPos;
+        }
+        const QString right = rightAll.left(wsPos);
+        const auto startSec = parseVttTimestamp(left);
+        const auto endSec = parseVttTimestamp(right);
+        ++i;
+        QStringList bodyLines;
+        while (i < lines.size() && !lines[i].trimmed().isEmpty()) {
+            bodyLines.push_back(lines[i].trimmed());
+            ++i;
+        }
+        if (!startSec.has_value() || !endSec.has_value() || *endSec <= *startSec) {
+            continue;
+        }
+        const QString clean = stripSubtitleMarkup(bodyLines.join(QLatin1Char(' ')));
+        if (!clean.isEmpty()) {
+            cues.push_back(SubtitleCue{*startSec, *endSec, clean});
+        }
+    }
+    std::stable_sort(cues.begin(), cues.end(), [](const SubtitleCue& a, const SubtitleCue& b) {
+        return a.startSec < b.startSec;
+    });
+    return cues;
+}
+
+QVector<SubtitleCue> extractSubtitlesVtt(const QString& filePath, int streamIndex, int timeoutMs)
+{
+    if (streamIndex < 0) {
+        return {};
+    }
+    const int effectiveTimeoutMs = std::max(100, timeoutMs);
+    const QString ffmpeg = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+    if (ffmpeg.isEmpty()) {
+        return {};
+    }
+    QProcess proc;
+    proc.setProcessChannelMode(QProcess::SeparateChannels);
+    proc.setStandardErrorFile(QProcess::nullDevice());
+    const QStringList args{
+        QStringLiteral("-nostdin"),
+        QStringLiteral("-v"),
+        QStringLiteral("error"),
+        QStringLiteral("-protocol_whitelist"),
+        QStringLiteral("file"),
+        QStringLiteral("-i"),
+        QStringLiteral("file:") + filePath,
+        QStringLiteral("-map"),
+        QStringLiteral("0:%1").arg(streamIndex),
+        QStringLiteral("-f"),
+        QStringLiteral("webvtt"),
+        QStringLiteral("pipe:1"),
+    };
+    proc.start(ffmpeg, args);
+    if (!proc.waitForStarted(std::min(effectiveTimeoutMs, 2000))) {
+        if (proc.state() != QProcess::NotRunning) {
+            proc.kill();
+            proc.waitForFinished(500);
+        }
+        return {};
+    }
+    constexpr qsizetype kMaxVttBytes = 8 * 1024 * 1024;
+    QByteArray vttBytes;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(effectiveTimeoutMs);
+    bool exceededCap = false;
+    while (true) {
+        const QByteArray chunk = proc.readAllStandardOutput();
+        if (!chunk.isEmpty()) {
+            const qsizetype room = kMaxVttBytes - vttBytes.size();
+            if (chunk.size() >= room) {
+                vttBytes.append(chunk.constData(), room);
+                exceededCap = true;
+                proc.kill();
+                proc.waitForFinished(500);
+                break;
+            }
+            vttBytes.append(chunk);
+        }
+        if (proc.state() == QProcess::NotRunning) {
+            break;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            proc.kill();
+            proc.waitForFinished(500);
+            return {};
+        }
+        const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        proc.waitForReadyRead(static_cast<int>(std::clamp<std::int64_t>(remMs, 1, 50)));
+    }
+    if (!exceededCap) {
+        const QByteArray tail = proc.readAllStandardOutput();
+        if (!tail.isEmpty() && vttBytes.size() < kMaxVttBytes) {
+            vttBytes.append(tail.constData(), std::min(tail.size(), kMaxVttBytes - vttBytes.size()));
+        }
+        if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
+            return {};
+        }
+    }
+    return parseWebVtt(vttBytes);
+}
+
+QString activeSubtitleAt(const QVector<SubtitleCue>& cues, double positionSec)
+{
+    if (!std::isfinite(positionSec) || cues.isEmpty()) {
+        return {};
+    }
+    QString active;
+    for (const auto& cue : cues) {
+        if (cue.startSec > positionSec) {
+            break;
+        }
+        if (positionSec >= cue.startSec && positionSec < cue.endSec) {
+            active = cue.text;
+        }
+    }
+    return active;
 }
 
 } // namespace LumenCore

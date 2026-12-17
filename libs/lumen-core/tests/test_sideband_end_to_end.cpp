@@ -5,10 +5,13 @@
 #include <LumenCore/SidebandClient.h>
 #include <LumenCore/SidebandProtocol.h>
 
+#include <QProcess>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtTest>
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <thread>
@@ -418,6 +421,124 @@ private Q_SLOTS:
         session.handleStreamEvent(showEv);
         QVERIFY(!session.snapshotState().pausedByVisibility);
         QVERIFY(session.snapshotState().telemetry.paneVisible);
+
+        // Speed controls clamp cleanly at both bounds and reset to 1.00x.
+        session.adjustSpeed(0.5);
+        QVERIFY(std::abs(session.snapshotState().playbackSpeed - 1.5) < 0.01);
+        session.adjustSpeed(5.0);
+        QVERIFY(std::abs(session.snapshotState().playbackSpeed - 2.0) < 0.01);
+        session.adjustSpeed(-5.0);
+        QVERIFY(std::abs(session.snapshotState().playbackSpeed - 0.5) < 0.01);
+        session.resetSpeed();
+        QVERIFY(std::abs(session.snapshotState().playbackSpeed - 1.0) < 0.01);
+
+        // Live v1/v2 toggle refuses cleanly while disconnected.
+        QVERIFY(!session.toggleTransportMode());
+
+        // Mouse hit layout routes clicks and wheel events accurately and ignores releases.
+        const auto frame = TuiRenderer::renderFrame(session.snapshotState(), 160, 44);
+        QVERIFY(!session.handleMouseEvent(
+            SgrMouseEvent{0, frame.hitLayout.btnSpeedRect.col, frame.hitLayout.btnSpeedRect.row, false},
+            frame.hitLayout));
+        QVERIFY(std::abs(session.snapshotState().playbackSpeed - 1.0) < 0.01);
+
+        QVERIFY(session.handleMouseEvent(
+            SgrMouseEvent{0, frame.hitLayout.btnSpeedRect.col, frame.hitLayout.btnSpeedRect.row, true},
+            frame.hitLayout));
+        QVERIFY(std::abs(session.snapshotState().playbackSpeed - 1.25) < 0.01);
+
+        QVERIFY(session.handleMouseEvent(
+            SgrMouseEvent{0, frame.hitLayout.btnVolRect.col, frame.hitLayout.btnVolRect.row, true}, frame.hitLayout));
+        QVERIFY(session.snapshotState().muted);
+
+        // Ignore wheel releases. Wheel press outside the queue unmutes and raises volume.
+        QVERIFY(!session.handleMouseEvent(SgrMouseEvent{64, 5, 5, false}, frame.hitLayout));
+        QVERIFY(session.snapshotState().muted);
+        QVERIFY(session.handleMouseEvent(SgrMouseEvent{64, 5, 5, true}, frame.hitLayout));
+        QVERIFY(!session.snapshotState().muted);
+        QCOMPARE(session.snapshotState().volumePercent, 105);
+
+        // Clicking timelineBarRect returns true cleanly.
+        QVERIFY(session.handleMouseEvent(
+            SgrMouseEvent{0, frame.hitLayout.timelineBarRect.col + 5, frame.hitLayout.timelineBarRect.row, true},
+            frame.hitLayout));
+    }
+
+    void playbackSessionTogglesLiveV1AndV2Transport()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        // 1. Server advertising only inline refuses v1/v2 toggle.
+        const std::string inlineSock = dir.filePath(QStringLiteral("afterglow-inline.sock")).toStdString();
+        const auto tok = tokenFromHex("00112233445566778899aabbccddeeff");
+        QVERIFY(tok.has_value());
+        MockSidebandServer inlineServer(inlineSock, *tok, TransportFlag::kInline);
+        QVERIFY(inlineServer.start());
+        {
+            PlaybackConfig cfg;
+            cfg.socketPath = inlineSock;
+            cfg.tokenHex = "00112233445566778899aabbccddeeff";
+            PlaybackSession inlineSession(cfg);
+            std::string st;
+            QVERIFY2(inlineSession.connectSideband(st), st.c_str());
+            QVERIFY(!inlineSession.snapshotState().telemetry.usingRingPool);
+            QVERIFY(!inlineSession.toggleTransportMode());
+            inlineSession.disconnectSideband();
+        }
+        inlineServer.stop();
+
+        // 2. Server advertising v2 ring pool toggles v2 -> v1 -> v2 live (including pool create/destroy when ffmpeg is
+        // available).
+        const std::string sockPath = dir.filePath(QStringLiteral("afterglow-toggle.sock")).toStdString();
+        MockSidebandServer server(sockPath, *tok,
+                                  TransportFlag::kInline | TransportFlag::kMemfd | TransportFlag::kPool);
+        QVERIFY(server.start());
+
+        PlaybackConfig cfg;
+        cfg.socketPath = sockPath;
+        cfg.tokenHex = "00112233445566778899aabbccddeeff";
+        PlaybackSession session(cfg);
+        std::string status;
+        QVERIFY2(session.connectSideband(status), status.c_str());
+        QVERIFY(session.snapshotState().telemetry.usingRingPool);
+
+        // Create a tiny real 1-second video clip via system ffmpeg if installed so openCurrentTrack() exercises pools.
+        const QString ffmpegBin = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+        const QString ffprobeBin = QStandardPaths::findExecutable(QStringLiteral("ffprobe"));
+        const QString clipPath = dir.filePath(QStringLiteral("tiny.mkv"));
+        bool hasClip = false;
+        if (!ffmpegBin.isEmpty() && !ffprobeBin.isEmpty()) {
+            QProcess gen;
+            gen.start(ffmpegBin,
+                      {QStringLiteral("-nostdin"), QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("error"),
+                       QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-t"), QStringLiteral("1"),
+                       QStringLiteral("-i"), QStringLiteral("color=c=black:s=64x36:r=10"), QStringLiteral("-c:v"),
+                       QStringLiteral("libx264"), QStringLiteral("-preset"), QStringLiteral("ultrafast"), clipPath});
+            hasClip = gen.waitForFinished(5000) && gen.exitCode() == 0;
+        }
+        if (hasClip) {
+            session.enqueuePath(clipPath);
+            QVERIFY(session.openCurrentTrack());
+            QCOMPARE(server.receivedPools.load(), 1);
+            QCOMPARE(server.destroyedPools.load(), 0);
+        }
+
+        QVERIFY(session.toggleTransportMode());
+        QVERIFY(!session.snapshotState().telemetry.usingRingPool);
+        if (hasClip) {
+            QCOMPARE(server.destroyedPools.load(), 1);
+        }
+
+        QVERIFY(session.toggleTransportMode());
+        QVERIFY(session.snapshotState().telemetry.usingRingPool);
+        if (hasClip) {
+            QCOMPARE(server.receivedPools.load(), 2);
+        }
+
+        session.stopDecoders();
+        session.disconnectSideband();
+        server.stop();
     }
 };
 

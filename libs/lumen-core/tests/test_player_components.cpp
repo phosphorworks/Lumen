@@ -82,6 +82,56 @@ private Q_SLOTS:
         QVERIFY(!parseFfprobeJson(QByteArrayLiteral("not json")).has_value());
     }
 
+    void parseWebVttAndActiveSubtitleLookup()
+    {
+        const QByteArray vtt =
+            "\xEF\xBB\xBFWEBVTT\r\n\r\n"
+            "NOTE header comment\r\n\r\n"
+            "00:00:05.000 --> 00:00:09.500\talign:center\r\n"
+            "{\\an8}<i>All trains &amp;lt;coaches&amp;gt; &amp; cars</i>\r\n"
+            "depart before twilight.\r\n\r\n"
+            "00:01.000 --> 00:03.000\r\n"
+            "Departure platform.\r\n\r\n"
+            "bad --> timestamp\r\n"
+            "ignored\r\n";
+
+        const auto cues = parseWebVtt(vtt);
+        QCOMPARE(cues.size(), 2);
+        QCOMPARE(cues[0].text, QStringLiteral("Departure platform."));
+        QCOMPARE(cues[1].text, QStringLiteral("All trains &lt;coaches&gt; & cars depart before twilight."));
+
+        QCOMPARE(activeSubtitleAt(cues, 0.5), QString());
+        QCOMPARE(activeSubtitleAt(cues, 2.0), QStringLiteral("Departure platform."));
+        QCOMPARE(activeSubtitleAt(cues, 4.0), QString());
+        QCOMPARE(activeSubtitleAt(cues, 6.0),
+                 QStringLiteral("All trains &lt;coaches&gt; & cars depart before twilight."));
+        QCOMPARE(activeSubtitleAt(cues, std::numeric_limits<double>::quiet_NaN()), QString());
+    }
+
+    void parseSgrMouseValidatesSequences()
+    {
+        const auto press = TuiRenderer::parseSgrMouse("<0;42;15M");
+        QVERIFY(press.has_value());
+        QCOMPARE(press->button, 0);
+        QCOMPARE(press->col, 42);
+        QCOMPARE(press->row, 15);
+        QVERIFY(press->pressed);
+
+        const auto release = TuiRenderer::parseSgrMouse("<0;42;15m");
+        QVERIFY(release.has_value());
+        QVERIFY(!release->pressed);
+
+        const auto wheel = TuiRenderer::parseSgrMouse("<64;10;5M");
+        QVERIFY(wheel.has_value());
+        QCOMPARE(wheel->button, 64);
+
+        QVERIFY(!TuiRenderer::parseSgrMouse("0;10;10M").has_value());
+        QVERIFY(!TuiRenderer::parseSgrMouse("<0;0;10M").has_value());
+        QVERIFY(!TuiRenderer::parseSgrMouse("<-1;10;10M").has_value());
+        QVERIFY(!TuiRenderer::parseSgrMouse("<0;10;10;1M").has_value());
+        QVERIFY(!TuiRenderer::parseSgrMouse("<0;10;10X").has_value());
+    }
+
     void audioSpectrumRespondsToToneAndDecays()
     {
         AudioSpectrumAnalyzer analyzer(48000);
@@ -234,6 +284,30 @@ private Q_SLOTS:
         QVERIFY(frame.ansiBytes.find("All trains depart before astronomical twilight.") != std::string::npos);
         QVERIFY(frame.ansiBytes.find("\x1b]24569;a=place,m=101") != std::string::npos);
         QVERIFY(frame.ansiBytes.find("\x1b]24569;a=place,m=202,c=10,r=3") != std::string::npos);
+        QVERIFY(frame.ansiBytes.find("[p] v1/v2") != std::string::npos);
+
+        // Hit layout geometry matches rendered controls and queue cards.
+        QVERIFY(frame.hitLayout.timelineBarRect.cols > 10);
+        QVERIFY(frame.hitLayout.btnPlayRect.cols > 0);
+        QVERIFY(frame.hitLayout.btnSpeedRect.cols > 0);
+        QVERIFY(frame.hitLayout.btnSubRect.cols > 0);
+        QVERIFY(frame.hitLayout.btnAudioRect.cols > 0);
+        QVERIFY(frame.hitLayout.btnVolRect.cols > 0);
+        QVERIFY(frame.hitLayout.queuePanelRect.cols > 20);
+        QCOMPARE(frame.hitLayout.queueCardRects.size(), std::size_t{1});
+        QCOMPARE(frame.hitLayout.queueCardRects[0].filteredRow, 0);
+
+        // v1 mode labels viewport as (v1 Sideband), and control-only subtitle text draws no empty pill.
+        TuiState noSubState = st;
+        noSubState.telemetry.usingRingPool = false;
+        noSubState.activeSubtitleText.clear();
+        const auto noSubFrame = TuiRenderer::renderFrame(noSubState, 160, 44);
+        TuiState v1State = noSubState;
+        v1State.activeSubtitleText = QString::fromUtf8("\x1b\x07\x7F");
+        const auto v1Frame = TuiRenderer::renderFrame(v1State, 160, 44);
+        QVERIFY(v1Frame.ansiBytes.find("(v1 Sideband)") != std::string::npos);
+        QVERIFY(v1Frame.ansiBytes.find("(LiveVideoSource)") == std::string::npos);
+        QCOMPARE(v1Frame.ansiBytes, noSubFrame.ansiBytes);
 
         // Fullpane mode hides the right queue/telemetry column and drops thumbnail placements.
         TuiState full = st;
