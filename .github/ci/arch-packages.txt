@@ -26,3 +26,5 @@ kglobalaccel
 kirigami
 # The offscreen tests' runtime.
 mesa
+# System media probe and decode tools for Lumen's end-to-end tests.
+ffmpeg
