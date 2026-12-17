@@ -53,6 +53,38 @@ QString tagCaseInsensitive(const QJsonObject& tags, QLatin1String key)
     return {};
 }
 
+int detectBitDepth(const QJsonObject& st, const QString& pixFmt)
+{
+    const QJsonValue bitsVal = st.value(QLatin1String("bits_per_raw_sample"));
+    int bitsRaw = 0;
+    if (bitsVal.isDouble()) {
+        bitsRaw = bitsVal.toInt(0);
+    } else if (bitsVal.isString()) {
+        bitsRaw = bitsVal.toString().toInt();
+    }
+    if (bitsRaw >= 8 && bitsRaw <= 16) {
+        return bitsRaw;
+    }
+    const QString fmt = pixFmt.toLower();
+    if (fmt.contains(QLatin1String("p16")) || fmt.contains(QLatin1String("p016")) || fmt.contains(QLatin1String("16le"))
+        || fmt.contains(QLatin1String("16be"))) {
+        return 16;
+    }
+    if (fmt.contains(QLatin1String("p14")) || fmt.contains(QLatin1String("14le"))
+        || fmt.contains(QLatin1String("14be"))) {
+        return 14;
+    }
+    if (fmt.contains(QLatin1String("p12")) || fmt.contains(QLatin1String("p012")) || fmt.contains(QLatin1String("12le"))
+        || fmt.contains(QLatin1String("12be"))) {
+        return 12;
+    }
+    if (fmt.contains(QLatin1String("p10")) || fmt.contains(QLatin1String("p010")) || fmt.contains(QLatin1String("10le"))
+        || fmt.contains(QLatin1String("10be"))) {
+        return 10;
+    }
+    return 8;
+}
+
 } // namespace
 
 std::optional<MediaInfo> parseFfprobeJson(const QByteArray& jsonBytes, const QString& sourcePath)
@@ -115,6 +147,9 @@ std::optional<MediaInfo> parseFfprobeJson(const QByteArray& jsonBytes, const QSt
             info.videoTracks.push_back(track);
             if (!info.hasVideo) {
                 info.hasVideo = true;
+                info.videoCodec = track.codec;
+                info.pixelFormat = st.value(QLatin1String("pix_fmt")).toString();
+                info.bitDepth = detectBitDepth(st, info.pixelFormat);
                 const int w = st.value(QLatin1String("width")).toInt(0);
                 const int h = st.value(QLatin1String("height")).toInt(0);
                 if (w > 0 && h > 0) {

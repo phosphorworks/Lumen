@@ -36,8 +36,17 @@ struct TelemetrySnapshot
     bool usingRingPool = false;
     bool paneVisible = true;
     std::uint32_t transportFlags = 0;
+    std::uint32_t poolId = 0;
+    std::uint64_t poolSlotBytes = 0;
+    std::uint64_t poolTotalBytes = 0;
     std::uint32_t widthPx = 0;
     std::uint32_t heightPx = 0;
+    std::uint32_t sourceWidthPx = 0;
+    std::uint32_t sourceHeightPx = 0;
+    double sourceFps = 0.0;
+    std::string videoCodec;
+    int bitDepth = 8;
+    std::string audioSinkName;
     std::uint64_t framesSent = 0;
     std::uint64_t framesReleased = 0;
     std::uint64_t framesDropped = 0;

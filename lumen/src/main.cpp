@@ -221,10 +221,13 @@ void printUsage()
               << "Options:\n"
               << "  --socket PATH      Afterglow sideband media Unix socket path\n"
               << "  --token HEX        32-character hex capability token for the pane\n"
-              << "  --slots N          Ring buffer slot count, 2 to 8 (default: 3)\n"
+              << "  --slots N          Ring buffer slot count, 2 to 8 (default: 4)\n"
               << "  --no-sideband      Disable sideband transport and use fallback TUI\n"
-              << "  --split            Start with the filterable queue sidebar open\n"
-              << "  --hud              Start with the protocol telemetry HUD open\n"
+              << "  --split            Start with the filterable queue sidebar open (default)\n"
+              << "  --no-split         Start with the queue sidebar hidden\n"
+              << "  --hud              Start with the protocol telemetry panel open (default)\n"
+              << "  --no-hud           Start with the protocol telemetry panel hidden\n"
+              << "  --fullpane         Start in full-pane viewport mode\n"
               << "  --loop             Loop playlist playback\n"
               << "  -v, --version      Print version and exit\n"
               << "  -h, --help         Show this help and exit\n";
@@ -298,7 +301,7 @@ void handleKeyBytes(LumenCore::PlaybackSession& session, std::string_view input)
                     const auto b = static_cast<unsigned char>(input[j]);
                     if (b >= 0x40 && b <= 0x7E) {
                         if (!st.filterEditing && j == i + 2) {
-                            handleArrowKey(session, input[j], st.splitQueueOpen);
+                            handleArrowKey(session, input[j], st.splitQueueOpen && !st.fullpane);
                         }
                         ++j;
                         break;
@@ -329,7 +332,7 @@ void handleKeyBytes(LumenCore::PlaybackSession& session, std::string_view input)
                 // SS3 sequence (application cursor keys, F1-F4).
                 if (i + 2 < input.size()) {
                     if (!st.filterEditing) {
-                        handleArrowKey(session, input[i + 2], st.splitQueueOpen);
+                        handleArrowKey(session, input[i + 2], st.splitQueueOpen && !st.fullpane);
                     }
                     i += 3;
                 } else {
@@ -406,7 +409,15 @@ void handleKeyBytes(LumenCore::PlaybackSession& session, std::string_view input)
         case 't':
             session.toggleTelemetryHud();
             break;
+        case 'f':
+            session.toggleFullpane();
+            st.fullpane = !st.fullpane;
+            break;
         case '/':
+            if (st.fullpane) {
+                session.toggleFullpane();
+                st.fullpane = false;
+            }
             if (!st.splitQueueOpen) {
                 session.toggleSplitQueue();
                 st.splitQueueOpen = true;
@@ -416,7 +427,7 @@ void handleKeyBytes(LumenCore::PlaybackSession& session, std::string_view input)
             break;
         case '\r':
         case '\n':
-            if (st.splitQueueOpen) {
+            if (st.splitQueueOpen && !st.fullpane) {
                 session.activateSelectedQueueItem();
             }
             break;
@@ -461,8 +472,14 @@ int main(int argc, char* argv[])
             config.disableSideband = true;
         } else if (arg == "--split") {
             config.startSplitQueue = true;
+        } else if (arg == "--no-split") {
+            config.startSplitQueue = false;
         } else if (arg == "--hud") {
             config.startTelemetryHud = true;
+        } else if (arg == "--no-hud") {
+            config.startTelemetryHud = false;
+        } else if (arg == "--fullpane") {
+            config.startFullpane = true;
         } else if (arg == "--loop") {
             config.loop = true;
         } else if (arg == "--socket" || arg == "--token" || arg == "--slots") {

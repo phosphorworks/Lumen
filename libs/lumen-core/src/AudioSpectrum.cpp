@@ -17,8 +17,8 @@ constexpr std::size_t kMaxWindowFrames = 1024u;
 AudioSpectrumAnalyzer::AudioSpectrumAnalyzer(int sampleRateHz)
     : m_sampleRate(std::max(8000, sampleRateHz))
 {
-    constexpr double kMinHz = 55.0;
-    const double maxHz = std::min(14000.0, static_cast<double>(m_sampleRate) * 0.45);
+    constexpr double kMinHz = 45.0;
+    const double maxHz = std::min(16000.0, static_cast<double>(m_sampleRate) * 0.45);
     for (std::size_t i = 0; i < kBandCount; ++i) {
         const double t = static_cast<double>(i) / static_cast<double>(kBandCount - 1);
         m_centerHz[i] = static_cast<float>(kMinHz * std::pow(maxHz / kMinHz, t));

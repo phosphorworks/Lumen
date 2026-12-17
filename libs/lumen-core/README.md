@@ -20,9 +20,9 @@ executable owns CLI parsing, raw TTY setup, signal handling and the top-level ev
 | `LumenCore::SidebandClient` | Connects to an Afterglow media Unix socket, negotiates capabilities, uploads images and streams video frames. |
 | `LumenCore::VideoRingPool` | Manages a reusable `memfd` ring buffer with per-slot in-flight frame release tracking. |
 | `LumenCore::MediaInfo` | Holds metadata, audio tracks, subtitle tracks and sorted chapter marks parsed from `ffprobe` JSON. |
-| `LumenCore::AudioSpectrumAnalyzer` | Computes a 16-band audio spectrum and RMS level from signed 16-bit PCM samples. |
+| `LumenCore::AudioSpectrumAnalyzer` | Computes a 48-band audio spectrum and RMS level from signed 16-bit PCM samples. |
 | `LumenCore::PlaylistQueue` | Stores queued media items, thumbnail IDs, filter state and chapter navigation helpers. |
-| `LumenCore::TuiRenderer` | Builds ANSI frames, `OSC 24569` placements, stale-placement removals and the protocol telemetry HUD. |
+| `LumenCore::TuiRenderer` | Builds ANSI frames, `OSC 24569` placements, stale-placement removals and the protocol telemetry panel. |
 | `LumenCore::PlaybackSession` | Coordinates sideband streaming, decoder and audio child processes, visibility pause and user controls. |
 | `LumenCore::version()` | Returns the `LumenCore` version string. |
 
