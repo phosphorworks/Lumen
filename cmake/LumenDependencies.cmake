@@ -87,6 +87,36 @@ function(_lumen_extract archive dest stamp)
     file(TOUCH "${stamp}")
 endfunction()
 
+# _lumen_download_file(<url> <file> <sha256> <hint> <limit>...): <url> as <file>.
+# To a .part file, renamed only once its hash checks, so a broken download
+# never sits under the real name. Three tries, because a network fault is often
+# short. A wrong hash or an HTTP error such as 404 gets no second one. <hint>
+# ends the message of a failed download, and <limit> is the time limit that
+# file(DOWNLOAD) gets.
+function(_lumen_download_file url file sha256 hint)
+    foreach(try RANGE 1 3)
+        file(DOWNLOAD "${url}" "${file}.part" ${ARGN} STATUS status LOG log)
+        list(GET status 0 code)
+        if(code EQUAL 0 OR try EQUAL 3
+           OR (code EQUAL 22 AND NOT log MATCHES "returned error: (408|429|5[0-9][0-9])"))
+            break()
+        endif()
+        message(STATUS "Could not download ${url} (${status}). Trying again in 5 seconds")
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 5)
+    endforeach()
+    if(NOT code EQUAL 0)
+        file(REMOVE "${file}.part")
+        list(GET status 1 why)
+        message(FATAL_ERROR "Could not download ${url}: ${why}. ${hint}")
+    endif()
+    file(SHA256 "${file}.part" have)
+    if(NOT have STREQUAL sha256)
+        file(REMOVE "${file}.part")
+        message(FATAL_ERROR "${url} does not match its pin:\n  expected ${sha256}\n  got      ${have}")
+    endif()
+    file(RENAME "${file}.part" "${file}")
+endfunction()
+
 # ─── Script mode: download every archive ─────────────────────────────────────
 if(CMAKE_SCRIPT_MODE_FILE)
     if(NOT PHOSPHOR_DEPS_FETCH)
@@ -102,15 +132,9 @@ if(CMAKE_SCRIPT_MODE_FILE)
     endif()
     if(NOT _have STREQUAL LUMEN_DEP_${_name}_SHA256)
         message(STATUS "Downloading ${LUMEN_DEP_${_name}_URL}")
-        file(DOWNLOAD "${LUMEN_DEP_${_name}_URL}" "${_file}.part"
-             EXPECTED_HASH SHA256=${LUMEN_DEP_${_name}_SHA256} STATUS _status)
-        list(GET _status 0 _code)
-        if(NOT _code EQUAL 0)
-            file(REMOVE "${_file}.part")
-            list(GET _status 1 _why)
-            message(FATAL_ERROR "Could not download ${LUMEN_DEP_${_name}_URL}: ${_why}")
-        endif()
-        file(RENAME "${_file}.part" "${_file}")
+        _lumen_download_file("${LUMEN_DEP_${_name}_URL}" "${_file}"
+            "${LUMEN_DEP_${_name}_SHA256}"
+            "Run the script again: it keeps the archives that it has." INACTIVITY_TIMEOUT 60)
     endif()
     message(STATUS "${LUMEN_DEP_${_name}_FILE}: ok")
     # The library tree's own pins, read from the pinned tree itself.
@@ -175,16 +199,11 @@ macro(lumen_add_phosphor_libs)
                 file(SHA256 "${_l_cpm}" _l_cpm_have)
             endif()
             if(NOT _l_cpm_have STREQUAL PHOSPHOR_CPM_SHA256)
-                file(DOWNLOAD
+                _lumen_download_file(
                     "https://github.com/cpm-cmake/CPM.cmake/releases/download/v${PHOSPHOR_CPM_VERSION}/CPM.cmake"
-                    "${_l_cpm}.part" EXPECTED_HASH SHA256=${PHOSPHOR_CPM_SHA256} STATUS _l_cpm_status)
-                list(GET _l_cpm_status 0 _l_cpm_code)
-                if(NOT _l_cpm_code EQUAL 0)
-                    file(REMOVE "${_l_cpm}.part")
-                    message(FATAL_ERROR "Could not download CPM.cmake (${_l_cpm_status}). Configure with network "
-                                        "access once, or pass -DPHOSPHOR_DEPS_ARCHIVES=<dir>.")
-                endif()
-                file(RENAME "${_l_cpm}.part" "${_l_cpm}")
+                    "${_l_cpm}" "${PHOSPHOR_CPM_SHA256}"
+                    "Configure with network access once, or pass -DPHOSPHOR_DEPS_ARCHIVES=<dir>."
+                    TIMEOUT 60)
             endif()
             include("${_l_cpm}")
         endif()
