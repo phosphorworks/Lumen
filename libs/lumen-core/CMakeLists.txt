@@ -4,7 +4,7 @@
 # LumenCore: the first library of Lumen. It configures alone from this
 # directory too, with its own project().
 
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.20)
 
 set(LUMENCORE_VERSION "0.1.0")
 
@@ -18,7 +18,7 @@ endif()
 
 if(NOT PROJECT_VERSION)
     project(LumenCore VERSION ${LUMENCORE_VERSION} LANGUAGES CXX)
-    set(CMAKE_CXX_STANDARD 20)
+    set(CMAKE_CXX_STANDARD 23)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
 endif()
 
@@ -55,7 +55,7 @@ target_include_directories(LumenCore
         $<INSTALL_INTERFACE:${KDE_INSTALL_INCLUDEDIR}>
 )
 
-target_compile_features(LumenCore PUBLIC cxx_std_20)
+target_compile_features(LumenCore PUBLIC cxx_std_23)
 target_compile_definitions(LumenCore PRIVATE
     LUMENCORE_VERSION_STRING="${LUMENCORE_VERSION}"
     QT_NO_KEYWORDS

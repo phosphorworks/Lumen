@@ -20,7 +20,7 @@ fit each prompt.
 
 ## Overview
 
-A terminal media player built on the Afterglow sideband media protocol. Qt 6 Core and C++20. Application ID
+A terminal media player built on the Afterglow sideband media protocol. Qt 6 Core and C++23. Application ID
 `org.phosphor_works.Lumen` (the `.desktop` file, the AppStream id and the icon).
 
 ## Layout
